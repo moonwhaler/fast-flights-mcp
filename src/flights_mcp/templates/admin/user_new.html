@@ -1,0 +1,26 @@
+{% extends "admin/layout.html" %}
+{% block title %}Invite someone · Flights for Claude{% endblock %}
+{% block content %}
+<a class="crumb" href="/users">← Users</a>
+<div class="page-head"><h1>Invite someone</h1></div>
+{% if errors %}<div class="alert error" role="alert">{% for e in errors %}{{ e }} {% endfor %}</div>{% endif %}
+<form class="panel" method="post" action="/users/new">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="grid-2">
+    <div class="field">
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" pattern="[a-z0-9][a-z0-9._\-]{2,31}" value="{{ values.username }}" autofocus>
+      <span class="hint">Lowercase letters, digits, dot, dash. They sign in with it.</span>
+    </div>
+    <div class="field">
+      <label for="display_name">Name <span class="faint">(optional)</span></label>
+      <input id="display_name" name="display_name" type="text" maxlength="60" value="{{ values.display_name }}">
+      <span class="hint">Shown on their invite page, e.g. “Alice”.</span>
+    </div>
+  </div>
+  {% with selected_tools=values.tools, quota_value=values.daily_quota, expires_value=values.expires %}
+  {% include "admin/_access_fields.html" %}
+  {% endwith %}
+  <div class="actions"><button class="btn" type="submit">Create invite link</button><a class="btn quiet" href="/users">Cancel</a></div>
+</form>
+{% endblock %}

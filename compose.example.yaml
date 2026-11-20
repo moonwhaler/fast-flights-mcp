@@ -4,10 +4,14 @@ services:
     container_name: flights-mcp
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Only Caddy on this host can reach the ports below, so its X-Forwarded-For is trusted.
+      FORWARDED_ALLOW_IPS: "*"
     ports:
-      - "127.0.0.1:8000:8000"   # only Caddy on the host talks to it
+      - "127.0.0.1:8000:8000"   # public: MCP endpoint + Claude sign-in + invite pages
+      - "127.0.0.1:8001:8001"   # admin console (only served when ADMIN_URL is set)
     volumes:
-      - flights-data:/data      # OAuth clients + tokens (SQLite)
+      - flights-data:/data      # users, OAuth clients + tokens, activity (SQLite)
     read_only: true
     tmpfs:
       - /tmp

@@ -15,6 +15,7 @@ from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from . import airports
+from .access import AccessControl
 from .config import Settings
 from .scraper import FlightScraper, ScrapeError, normalize, sort_options
 
@@ -129,7 +130,7 @@ class Leg(BaseModel):
 # -- registration --------------------------------------------------------------
 
 
-def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings) -> None:
+def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings, access: AccessControl) -> None:
     async def run_query(query: Query) -> list[dict[str, Any]]:
         try:
             flights = await scraper.search(query)
@@ -219,6 +220,7 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
             checked_bags=checked_bags,
             exclude_basic_economy=exclude_basic_economy,
         )
+        access.charge(1)
         options = sort_options(await run_query(query), sort)
         notes = _unknown_airport_notes(src, dst)
         if ret_date:
@@ -288,6 +290,7 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
         locale = Locale(settings, currency, language)
         pax = _passengers(adults, 0, 0, 0)
         carriers = _airlines(airlines)
+        access.charge(span)
 
         results: dict[str, dict[str, Any]] = {}
 
@@ -394,6 +397,8 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
                 raise ToolError(f"Leg {index} departs before leg {index - 1}")
             parsed.append((src, dst, day))
 
+        access.charge(len(parsed))
+
         def leg_query(src: str, dst: str, day: date) -> FlightQuery:
             return FlightQuery(
                 date=day.isoformat(), from_airport=src, to_airport=dst, max_stops=max_stops, airlines=carriers
@@ -462,6 +467,7 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
         country: Annotated[str | None, Field(description="Optional country name or ISO code filter, e.g. 'DE'")] = None,
         limit: Annotated[int, Field(ge=1, le=25)] = 10,
     ) -> dict[str, Any]:
+        access.charge(0)  # no Google request; still requires a valid user
         matches = airports.search(query, limit=limit, country=country)
         result: dict[str, Any] = {"query": query, "airports": [a.as_dict() for a in matches]}
         if not matches:

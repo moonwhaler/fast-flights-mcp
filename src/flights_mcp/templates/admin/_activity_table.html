@@ -1,0 +1,18 @@
+{% if activity %}
+<div class="table-scroll"><table class="board">
+  <thead><tr><th>Time</th>{% if show_user|default(false) %}<th>Who</th>{% endif %}<th>Event</th><th>Details</th><th>Result</th></tr></thead>
+  <tbody>
+  {% for a in activity %}
+    <tr>
+      <td class="time">{{ a.ts|datetime }}</td>
+      {% if show_user|default(false) %}<td class="mono">{{ a.username or a.actor }}</td>{% endif %}
+      <td>{% if a.kind == "tool" %}<span class="chip">{{ a.tool }}</span>{% else %}{{ {"login_ok": "Signed in", "login_fail": "Sign-in failed", "admin_action": "Admin", "invite_accepted": "Password set"}.get(a.kind, a.kind) }}{% endif %}</td>
+      <td class="summary">{{ a.summary or "" }}{% if a.kind == "admin_action" %} <span class="faint">by {{ a.actor }}</span>{% endif %}{% if a.duration_ms %} <span class="faint">· {{ (a.duration_ms / 1000)|round(1) }} s</span>{% endif %}</td>
+      <td><span class="badge {{ a.status }}">{{ {"ok": "OK", "error": "Error", "denied": "Denied", "quota": "Quota"}.get(a.status, a.status) }}</span></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">Nothing here yet.</p>
+{% endif %}

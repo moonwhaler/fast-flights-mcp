@@ -1,0 +1,26 @@
+{% extends "pass.html" %}
+{% block title %}Sign in · Flights for Claude{% endblock %}
+{% block main %}
+<p class="eyebrow">Connect {{ client_name }}</p>
+<h1>Sign in to search flights</h1>
+<p class="lead">{{ client_name }} wants to use your flight search. After you sign in, you go straight back to <strong>{{ redirect_host }}</strong>.</p>
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/login" autocomplete="on">
+  <input type="hidden" name="req" value="{{ req }}">
+  <div class="field">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{{ username }}" {% if not username %}autofocus{% endif %}>
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required {% if username %}autofocus{% endif %}>
+  </div>
+  <button class="btn block" type="submit">Sign in and connect</button>
+</form>
+<p class="fineprint">No account yet? Ask the person who runs this server for an invite link.</p>
+{% endblock %}
+{% block stub %}
+<div><dt>Passenger</dt><dd>{{ username or "—" }}</dd></div>
+<div><dt>Gate</dt><dd>{{ gate }}</dd></div>
+<div><dt>Boarding</dt><dd>10 min</dd></div>
+{% endblock %}

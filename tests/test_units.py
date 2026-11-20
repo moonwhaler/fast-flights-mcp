@@ -6,9 +6,9 @@ from fast_flights.model import Airport, CarbonEmission, Flights, SimpleDatetime,
 from mcp.server.mcpserver.exceptions import ToolError
 
 from flights_mcp import airports
-from flights_mcp.auth.login import LoginThrottle
-from flights_mcp.auth.passwords import hash_password, verify_password
 from flights_mcp.auth.store import Store
+from flights_mcp.db import Database
+from flights_mcp.throttle import SlidingWindow, account_delay
 from flights_mcp.scraper import normalize, sort_options
 from flights_mcp.tools import _airlines, _airport, _date, _passengers
 
@@ -95,31 +95,23 @@ def test_validation_helpers():
         _passengers(5, 5, 0, 0)
 
 
-def test_password_hash_roundtrip():
-    encoded = hash_password("a-long-enough-password")
-    assert "$" not in encoded
-    assert verify_password("a-long-enough-password", encoded)
-    assert not verify_password("wrong", encoded)
-    assert not verify_password("x", "garbage")
-    with pytest.raises(ValueError):
-        hash_password("short")
-
-
 def test_throttle_window():
-    throttle = LoginThrottle(max_failures=2, window=1)
-    throttle.fail("a")
+    throttle = SlidingWindow(limit=2, window=1)
+    throttle.hit("a")
     assert not throttle.blocked("a")
-    throttle.fail("a")
+    throttle.hit("a")
     assert throttle.blocked("a") and not throttle.blocked("b")
     time.sleep(1.1)
     assert not throttle.blocked("a")
+    assert account_delay(1) == 0 and 0 < account_delay(4) <= 8 and account_delay(50) == 8
 
 
 def test_store_client_cap_evicts_oldest(tmp_path):
-    store = Store(tmp_path / "db.sqlite3")
+    db = Database(tmp_path / "db.sqlite3")
+    store = Store(db)
     for i in range(3):
         store.add_client(f"c{i}", {"client_id": f"c{i}"}, max_clients=2)
         time.sleep(0.01)
     assert store.count_clients() == 2
     assert store.get_client("c2") is not None
-    store.close()
+    db.close()

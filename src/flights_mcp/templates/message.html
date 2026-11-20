@@ -1,0 +1,11 @@
+{% extends "pass.html" %}
+{% block title %}{{ title }} · Flights for Claude{% endblock %}
+{% block main %}
+<p class="eyebrow">{{ eyebrow|default("Notice") }}</p>
+<h1>{{ title }}</h1>
+<p class="lead">{{ text }}</p>
+{% if link_href|default("") %}<a class="btn" href="{{ link_href }}">{{ link_text }}</a>{% endif %}
+{% endblock %}
+{% block stub %}
+<div><dt>Status</dt><dd>{{ stub_status|default("Closed") }}</dd></div>
+{% endblock %}

@@ -1,0 +1,29 @@
+{% extends "pass.html" %}
+{% block title %}Admin sign-in · Flights for Claude{% endblock %}
+{% block main %}
+<p class="eyebrow">Crew only</p>
+<h1>Admin sign-in</h1>
+<p class="lead">Manage who can search flights through Claude.</p>
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/login" autocomplete="on">
+  <div class="field">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{{ username }}" {% if not username %}autofocus{% endif %}>
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required {% if username %}autofocus{% endif %}>
+  </div>
+  <div class="field">
+    <label for="code">Authenticator code</label>
+    <input id="code" name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required placeholder="000000">
+  </div>
+  <button class="btn block" type="submit">Sign in</button>
+</form>
+{% endblock %}
+{% block stub_from %}ADM{% endblock %}
+{% block stub_to %}OPS{% endblock %}
+{% block stub %}
+<div><dt>Access</dt><dd>Crew only</dd></div>
+<div><dt>Gate</dt><dd>{{ gate }}</dd></div>
+{% endblock %}

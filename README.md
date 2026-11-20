@@ -1,8 +1,16 @@
 # fast-flights-mcp
 
-Search Google Flights from the **Claude app**: Android, iOS, web and desktop.
+Search Google Flights from the **Claude app** (Android, iOS, web and desktop), and share it with a few friends.
 
-This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on your own server behind Caddy and add it to Claude as a **custom connector**. It scrapes Google Flights with [fast-flights](https://github.com/AWeirdDev/flights) and protects access with its own OAuth 2.1 login, using one password that only you know.
+This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on your own server behind Caddy, and everyone adds it to Claude as a **custom connector**. It scrapes Google Flights with [fast-flights](https://github.com/AWeirdDev/flights).
+
+Access works like this:
+- **Personal accounts:** every person gets their own account through an invite link.
+- **Admin console:** a separate, 2FA-protected console controls who may use which tool, how much, and until when.
+
+<p align="center">
+  <img src="docs/screenshots/public-login-light.png" alt="Sign-in page shown when connecting Claude" width="720">
+</p>
 
 | Tool | What it does |
 |---|---|
@@ -11,7 +19,7 @@ This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on y
 | `multi_city` | 2–6 legs. Searches each leg as a one-way ticket and links to Google Flights' real multi-city search. |
 | `find_airport` | City or airport name → IATA code (offline list of about 4,000 airports). |
 
-Results come in **EUR, in German**, by default. You can override both in any request, e.g. "in USD".
+Results come in **EUR, in German**, by default. Anyone can override that in a request, e.g. "in USD".
 
 > **Personal use only.** Google Flights has no public API. This server reads the Google Flights website, which Google can change, rate-limit or block at any time.
 
@@ -19,115 +27,124 @@ Results come in **EUR, in German**, by default. You can override both in any req
 
 ## Contents
 
-1. [How it works](#how-it-works)
-2. [What you need](#what-you-need)
-3. [Server setup](#server-setup), steps 1–8
-4. [Connect Claude](#connect-claude)
-5. [Using it](#using-it)
-6. [Updating](#updating)
-7. [Troubleshooting](#troubleshooting)
-8. [Configuration reference](#configuration-reference)
-9. [Security notes](#security-notes)
-10. [Limitations](#limitations)
-11. [Development & releasing](#development--releasing)
+1. [What's inside](#whats-inside)
+2. [How it works](#how-it-works)
+3. [What you need](#what-you-need)
+4. [Server setup](#server-setup)
+5. [Admin console](#admin-console)
+6. [Inviting friends](#inviting-friends)
+7. [Connect Claude](#connect-claude)
+8. [Updating](#updating) (including the [upgrade from 0.1.x](#upgrading-from-01x))
+9. [Troubleshooting](#troubleshooting)
+10. [Configuration reference](#configuration-reference)
+11. [Security](#security)
+12. [Limitations](#limitations)
+13. [Development & releasing](#development--releasing)
+
+---
+
+## What's inside
+
+### For your friends: sign-in and invite pages
+
+| Invite link (phone) | Password saved | Sign-in when connecting Claude (dark mode) |
+|---|---|---|
+| <img src="docs/screenshots/public-invite-mobile.png" width="240" alt="Invite page"> | <img src="docs/screenshots/public-invite-done-mobile.png" width="240" alt="Invite done with connector steps"> | <img src="docs/screenshots/public-login-dark.png" width="360" alt="Sign-in page, dark mode"> |
+
+### For you: the admin console
+
+| Users at a glance | One user: access, devices, activity |
+|---|---|
+| <img src="docs/screenshots/admin-users.png" width="420" alt="Users list"> | <img src="docs/screenshots/admin-user-detail.png" width="420" alt="User detail"> |
+| **Invite someone** | **Activity log** |
+| <img src="docs/screenshots/admin-new-user.png" width="420" alt="New user form"> | <img src="docs/screenshots/admin-activity.png" width="420" alt="Activity log"> |
+| **Sign-in: password + authenticator code** | **Dark mode** |
+| <img src="docs/screenshots/admin-login.png" width="420" alt="Admin login"> | <img src="docs/screenshots/admin-users-dark.png" width="420" alt="Users list in dark mode"> |
+
+What the admin console can do:
+- **Per-user tool access:** for example, allow only `search_flights` and `find_airport`. Claude only sees the tools a person may use.
+- **Daily quota:** counted in Google searches. A date scan costs one per day and multi-city one per leg; airport lookups are free.
+- **Access end date:** optional, e.g. just for a trip.
+- **Connected devices:** see each Claude connection per person and sign out any of them.
+- **Disable access:** takes effect immediately and signs out all of the person's devices.
+- **Invite and password-reset links:** single use and time-limited.
+- **Activity log:** records who searched which route and when, sign-ins and admin actions. It keeps 90 days by default.
 
 ---
 
 ## How it works
 
 ```
- Claude app ──▶ Anthropic cloud ──HTTPS──▶ Caddy on your vserver ──▶ container :8000
- (Android)      (calls the connector)       flights.example.com        ├─ /mcp        MCP endpoint (needs token)
-                                                                        ├─ /login      your password page
-                                                                        ├─ /authorize /token /register /revoke
-                                                                        ├─ /.well-known/...  OAuth discovery
-                                                                        └─ /healthz
+ Claude app ──▶ Anthropic cloud ──HTTPS──▶ Caddy ──▶ container :8000  (public)
+ (any device)   (calls the connector)               ├─ /mcp            MCP endpoint (needs a token)
+                                                    ├─ /login          sign-in when connecting Claude
+                                                    ├─ /invite/<link>  friends choose their password
+                                                    ├─ /authorize /token /register /revoke, /.well-known/…
+                                                    └─ /healthz
+
+ Your browser ──HTTPS──▶ Caddy ──▶ container :8001  (admin console, only if ADMIN_URL is set)
 ```
 
-- **Who connects:** Anthropic's servers, not your phone. The server must be reachable from the public internet over HTTPS. A VPN-only or LAN-only setup won't work.
-- **First connection:** Claude registers itself as an OAuth client and opens your login page. After you enter the password, Claude receives an access token. The token lasts 1 hour and is refreshed automatically for up to 90 days.
-- **Where tokens live:** in a small SQLite database on a Docker volume, stored hashed. They survive restarts and updates.
+- **Who connects:** Anthropic's servers call the connector, not the phone. The public site must therefore be reachable from the internet over HTTPS.
+- **Connecting Claude:** Claude registers itself as an OAuth client and opens the sign-in page. The person signs in with **their own** username and password.
+- **Tokens:** Claude receives a token bound to that person. It lasts 1 hour and is refreshed automatically for up to 90 days.
+- **Per-request checks:** every request checks the person's status, expiry, tool permissions and quota.
+- **Storage:** everything lives in one SQLite database on a Docker volume. Tokens and links are stored only as hashes, and passwords as argon2id hashes.
 
 ---
 
 ## What you need
 
-- A **vserver** (amd64) with **Docker + Docker Compose** and **Caddy** installed.
-- A **domain or subdomain** pointing to the vserver, e.g. `flights.example.com`. Caddy will get its TLS certificate automatically.
-- A **GitHub personal access token (classic)** with the `read:packages` scope, so the vserver can pull the private image from `ghcr.io`. Create it at <https://github.com/settings/tokens>.
-- A **Claude plan with custom connectors**, set up via claude.ai.
+- A **vserver** (amd64) with **Docker + Docker Compose** and **Caddy**.
+- **Two DNS names** pointing at it:
+  - one for the public site, e.g. `flights.example.com`
+  - one for the admin console, e.g. `flights-admin.example.com`
+- A **GitHub personal access token (classic)** with only `read:packages`, so the vserver can pull the private image.
+- An **authenticator app** for the admin login, e.g. 1Password, Aegis, or Google Authenticator.
+- A Claude plan that supports **custom connectors**, for everyone who wants to use it.
+
+> Throughout this guide, replace **`flights.example.com`** and **`flights-admin.example.com`** with your own domains.
 
 ---
 
 ## Server setup
 
-> Throughout this guide, replace **`flights.example.com`** with your own domain. That includes the `curl` checks, `.env`, the Caddyfile and the connector URL.
+### 1. DNS
 
-### Step 1: DNS
-
-Create an `A` (and/or `AAAA`) record for `flights.example.com` pointing to your vserver. Check that it resolves:
+Create `A`/`AAAA` records for both names and check them:
 
 ```sh
 dig +short flights.example.com
+dig +short flights-admin.example.com
 ```
 
-### Step 2: Log in to the GitHub container registry
+### 2. Log in to the GitHub container registry
 
-The image is private, so Docker on the vserver has to log in first.
-
-1. Create a **classic** token at <https://github.com/settings/tokens/new> with only the `read:packages` scope. Fine-grained tokens don't work reliably with GHCR.
-2. Log in on the vserver as the same user that runs Docker (usually root). The token isn't saved to your shell history:
+1. Create a **classic** token at <https://github.com/settings/tokens/new> with only the `read:packages` scope.
+2. On the vserver, log in as the user that runs Docker:
 
    ```sh
    read -rs GHCR_TOKEN && echo "$GHCR_TOKEN" | docker login ghcr.io -u moonwhaler --password-stdin; unset GHCR_TOKEN
-   # paste the token, press Enter → "Login Succeeded"
    ```
 
-3. If the login succeeds but `docker pull` still reports `unauthorized`:
-   - Make sure the token has `read:packages`.
-   - Check that `ghcr.io` appears under `auths` in `~/.docker/config.json`. A `credsStore` entry may be keeping it elsewhere.
+If `docker pull` later says `unauthorized`, either the token lacks `read:packages`, or `ghcr.io` is missing under `auths` in `~/.docker/config.json`.
 
-Don't reuse your workstation's `gh` token here. The vserver only needs read access.
-
-### Step 3: Check that Google Flights answers from your vserver
-
-Google sometimes blocks datacenter IPs. Check this **before** setting up the rest:
+### 3. Check that Google answers your vserver
 
 ```sh
 docker run --rm ghcr.io/moonwhaler/fast-flights-mcp:latest probe
+# … OK: 36 priced itineraries
 ```
 
-Expected output:
+If the probe fails, see [Troubleshooting](#search-results).
 
-```
-Searching FRA -> LIS on 2026-12-30 ...
-     233 EUR  2026-12-30T06:00  stops=0  Tap Air Portugal
-     ...
-OK: 36 priced itineraries
-```
-
-If it prints `FAILED: ...`, see [Troubleshooting](#troubleshooting). In short:
-- **Rate-limiting / CAPTCHA:** use a proxy with `-e SCRAPE_PROXY=http://user:pass@host:port`.
-- **Consent page:** update `CONSENT_COOKIE`.
-
-### Step 4: Choose a password and create its hash
-
-The server never stores your password, only an scrypt hash. Choose a password with **at least 12 characters**:
-
-```sh
-docker run --rm -it ghcr.io/moonwhaler/fast-flights-mcp:latest hash-password
-# Password (min. 12 chars):
-# Repeat:
-scrypt:32768:8:1:Qm9…:x7Y…          ← copy this whole line
-```
-
-### Step 5: Create the deployment folder
+### 4. Compose file and `.env`
 
 ```sh
 sudo mkdir -p /opt/flights-mcp && cd /opt/flights-mcp
 ```
 
-Create **`compose.yaml`** (same as `compose.example.yaml` in this repo):
+Create **`compose.yaml`** (same as `compose.example.yaml`):
 
 ```yaml
 services:
@@ -136,10 +153,13 @@ services:
     container_name: flights-mcp
     restart: unless-stopped
     env_file: .env
+    environment:
+      FORWARDED_ALLOW_IPS: "*"   # only Caddy on this host can reach the ports
     ports:
-      - "127.0.0.1:8000:8000"   # only reachable from the host (Caddy)
+      - "127.0.0.1:8000:8000"   # public site
+      - "127.0.0.1:8001:8001"   # admin console
     volumes:
-      - flights-data:/data      # OAuth clients + tokens (SQLite)
+      - flights-data:/data
     read_only: true
     tmpfs:
       - /tmp
@@ -151,223 +171,283 @@ volumes:
   flights-data:
 ```
 
-Create **`.env`** (see `.env.example`):
+Create **`.env`** (see `.env.example`) and protect it with `chmod 600 .env`:
 
 ```dotenv
 PUBLIC_URL=https://flights.example.com
-AUTH_PASSWORD_HASH=scrypt:32768:8:1:Qm9…:x7Y…
+ADMIN_URL=https://flights-admin.example.com
 DEFAULT_CURRENCY=EUR
 DEFAULT_LANGUAGE=de
+DEFAULT_DAILY_QUOTA=100
+TIMEZONE=Europe/Berlin
 ```
 
-- **`PUBLIC_URL`:** exactly the address Claude will use, **without** a path or trailing slash.
-- **File permissions:** protect the file with `chmod 600 .env`.
+Both URLs are origins only: no path and no trailing slash. They must use **different** host names.
 
-> Port 8000 already in use? Change only the left side, e.g. `"127.0.0.1:8010:8000"`, and use that port in Caddy.
-
-### Step 6: Start the container
+### 5. Start
 
 ```sh
 docker compose up -d
-docker compose ps          # STATUS should become "healthy" after ~15 s
-docker compose logs -f     # Ctrl+C to leave
+docker compose ps        # "healthy" after ~15 s
+docker compose logs -f
 ```
 
-### Step 7: Configure Caddy
+### 6. Caddy
 
-Add a site block to your Caddyfile, usually `/etc/caddy/Caddyfile`:
+Add both sites to your Caddyfile (see `Caddyfile.example`), then run `sudo systemctl reload caddy`:
 
 ```caddyfile
 flights.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8000
 }
+
+flights-admin.example.com {
+	encode zstd gzip
+	# Optional: only allow your own networks
+	# @blocked not remote_ip 203.0.113.0/24
+	# respond @blocked 403
+	reverse_proxy 127.0.0.1:8001
+}
 ```
 
-Then reload Caddy:
+Caddy handles TLS, streaming responses and `X-Forwarded-For` automatically. Don't put basic auth in front of the public site: Anthropic's servers have to reach it.
+
+### 7. Verify
 
 ```sh
-sudo systemctl reload caddy      # or: caddy reload --config /etc/caddy/Caddyfile
+curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.0"}
+curl -si -X POST https://flights.example.com/mcp | grep -i www-authenticate  # 401 + resource_metadata=…
+curl -si https://flights-admin.example.com/login | head -1                  # HTTP/2 200
 ```
 
-- **Caddy in Docker:** if Caddy itself runs in Docker, put both containers on the same Docker network, use `reverse_proxy flights-mcp:8000`, and remove the `ports:` section from `compose.yaml`.
-- **No extra settings needed:** Caddy passes through streaming (SSE) responses and the `X-Forwarded-For` header automatically.
+---
 
-### Step 8: Verify from outside
+## Admin console
+
+### Create your admin account
+
+The admin account is created from the server shell. There is never an open sign-up page.
 
 ```sh
-curl https://flights.example.com/healthz
-# {"status":"ok","version":"0.1.0"}
-
-curl -si -X POST https://flights.example.com/mcp | grep -i www-authenticate
-# www-authenticate: Bearer error="invalid_token", ..., resource_metadata="https://flights.example.com/.well-known/oauth-protected-resource/mcp"
-
-curl -s https://flights.example.com/.well-known/oauth-authorization-server | head -c 300
+docker compose exec flights-mcp python -m flights_mcp create-admin captain
+# Open this link within 15 minutes to set the password and authenticator for captain:
+#   https://flights-admin.example.com/setup/…
 ```
 
-If all three answer like this, the server is ready.
+Open the link and complete the setup:
+1. Choose a password of at least 14 characters.
+2. Scan the QR code with your authenticator app.
+3. Enter the current 6-digit code.
+
+<img src="docs/screenshots/admin-setup.png" width="420" alt="Admin setup with QR code">
+
+From then on, signing in at `https://flights-admin.example.com` requires **username + password + authenticator code** in one form.
+
+- **Lost your phone or password?** Run `docker compose exec flights-mcp python -m flights_mcp reset-admin captain` to get a fresh setup link.
+- **More admins:** run `create-admin` with another name.
+
+### Daily use
+
+| Task | Where |
+|---|---|
+| See who is active, their tools and quota usage today | **Users** |
+| Change tools, quota or end date | **Users → person → Access → Save changes** |
+| Sign out one Claude connection | **Users → person → Connected devices → Sign out** |
+| Block someone immediately | **Users → person → Disable access**. All their devices are signed out. |
+| Someone forgot their password | **Users → person → Create password-reset link** (needs an authenticator code) |
+| Delete someone | **Users → person → Delete user** (needs an authenticator code) |
+| Who searched what, failed sign-ins, admin actions | **Activity** (filter by person, event, result) |
+| Change admin password, sign out all admin sessions | **Account** |
+
+---
+
+## Inviting friends
+
+1. In the admin console, click **Invite someone**.
+2. Enter a username (e.g. `alice`) and optionally a display name. Choose the tools, the daily quota and an optional end date.
+3. Click **Create invite link** and send the link to your friend over a channel you trust. It is valid for **72 hours** and works **once**.
+
+   <img src="docs/screenshots/admin-invite-link.png" width="520" alt="Invite link ready to copy">
+
+4. Your friend opens the link, chooses their own password (at least 12 characters, not a common one), and gets step-by-step instructions to add the connector in Claude.
+
+You never see their password.
+
+Headless alternative:
+
+```sh
+docker compose exec flights-mcp python -m flights_mcp create-user alice --name "Alice" --tools search_flights,find_airport --quota 50
+```
 
 ---
 
 ## Connect Claude
 
-Add the connector **once on the web**. It is then available in every Claude app signed in to the same account, including Android.
+Each person does this once, on the web. It then works in every Claude app they're signed in to, including Android.
 
-1. Open **<https://claude.ai>** in a browser and sign in.
-2. Go to **Settings → Connectors** and click **Add custom connector**.
-3. Fill in:
+1. Go to **claude.ai → Settings → Connectors → Add custom connector**.
+2. Fill in:
    - **Name:** `Google Flights`
-   - **Remote MCP server URL:** `https://flights.example.com/mcp`. Don't forget the `/mcp`.
-   - **Advanced settings** (OAuth Client ID / Secret): **leave empty**. Claude registers itself automatically.
-4. Click **Add**, then **Connect**.
-5. A page titled **"Flights MCP"** opens. It shows *"Claude wants access to flight search"*. Enter your password and click **Allow access**.
-6. You are sent back to Claude. The connector now shows as connected and lists four tools.
+   - **URL:** `https://flights.example.com/mcp`
+   - **Advanced settings:** leave empty.
+3. Click **Connect**. The boarding-pass sign-in page opens. Enter your **own** username and password.
+4. **Android:** restart the app if it was open, then enable *Google Flights* in the chat's tools menu.
 
-### On Android
-
-1. Open the Claude app. If it was already running, restart it so the connector list refreshes.
-2. In a chat, tap the **tools / "+" menu** and make sure **Google Flights** is enabled.
-3. Ask away (see below). The first time Claude uses a tool it may ask for permission. You can choose *Always allow*.
-
-### Disconnecting
-
-- **Remove the connector in Claude:** Settings → Connectors → Google Flights → Disconnect/Remove.
-- **Invalidate every token on the server:** this logs out all devices.
-
-  ```sh
-  docker compose exec flights-mcp python -m flights_mcp revoke-all
-  ```
-
-- **Change the password:** generate a new hash (step 4), put it in `.env`, run `docker compose up -d`, then run `revoke-all`.
-
----
-
-## Using it
-
-Just ask in natural language. Claude picks the tools itself. Examples:
-
+Example requests:
 - *„Flüge von Frankfurt nach Lissabon am 30.12., günstigste zuerst"*
-- *"Nonstop flights Munich → Barcelona, 12–15 March, back on the 19th, only in the morning"*
+- *"Nonstop Munich → Barcelona, 12–15 March, back on the 19th, mornings only"*
 - *"Which day between 1 and 7 April is cheapest from Berlin to Rome for a 5-day trip?"*
-- *"Multi-city: Hamburg → Porto on 2 May, Lisbon → Munich on 9 May, 2 adults"*
-- *"Business class Frankfurt to New York in July, Star Alliance only, in USD"*
 
-Every result includes a **Google Flights link**. Use it to check the price and book.
+Every answer includes a **Google Flights link** to check the price and book.
 
 ---
 
 ## Updating
 
-On your development machine, bump `version` in `pyproject.toml` and run `scripts/release.sh`. Then on the vserver:
+On your workstation, bump the version and run `scripts/release.sh`. Then on the vserver:
 
 ```sh
 cd /opt/flights-mcp
-docker compose pull
-docker compose up -d
-docker image prune -f
+docker compose pull && docker compose up -d && docker image prune -f
 ```
 
-Logins and tokens are kept, because they live on the `flights-data` volume.
-
-**Backup:** the only state is the volume. If you lose it, Claude just asks you to log in again.
-
-The volume is named `<folder>_flights-data`, e.g. `flights_flights-data` for `/opt/stacks/flights`. Check the exact name with `docker volume ls`.
+All state lives on the `flights-data` volume. The volume is named `<folder>_flights-data`; check with `docker volume ls`. To back it up:
 
 ```sh
-docker run --rm -v flights_flights-data:/data -v "$PWD":/backup alpine tar czf /backup/flights-data.tgz -C /data .
+docker run --rm -v flights-mcp_flights-data:/data -v "$PWD":/backup alpine tar czf /backup/flights-data.tgz -C /data .
 ```
+
+### Upgrading from 0.1.x
+
+Version 0.2.0 replaces the single shared password with personal accounts.
+
+1. **Back up the volume** (see above). Downgrading to 0.1.x afterwards is not supported.
+2. Add `ADMIN_URL` to `.env`, add `127.0.0.1:8001:8001` to the compose ports, and add the admin site to Caddy.
+3. Remove `AUTH_PASSWORD_HASH` from `.env`. If it's left in, it's ignored and a warning is logged.
+4. Run `docker compose pull && docker compose up -d`. The database is migrated automatically, and **all existing Claude connections are signed out**.
+5. Create your admin with `create-admin`, invite yourself as a user, and reconnect Claude: in claude.ai, disconnect and connect the connector again.
 
 ---
 
 ## Troubleshooting
 
-Check the logs first:
+Check the logs first: `docker compose logs --tail 100 flights-mcp`.
 
-```sh
-docker compose logs --tail 100 flights-mcp
-```
-
-### Connection and login
+### Sign-in and access
 
 | Symptom | Cause / fix |
 |---|---|
-| Claude: *"couldn't connect"* / *"error connecting to server"* | Check step 8 from outside your network. Common causes: DNS, firewall (ports 80/443), Caddy not reloaded, or a wrong URL (it must end in `/mcp`). |
-| Log: `Rejected client registration with redirect_uris=[...]` | Claude used a callback URL not on the allowlist. Add it to `ALLOWED_REDIRECT_URIS` in `.env` (comma-separated, keep the defaults), then run `docker compose up -d`. |
-| Login page says *"Sign-in link expired"* | The link is only valid for 10 minutes. Click **Connect** in Claude again. |
-| *"Too many failed attempts"* | 5 wrong passwords within 15 minutes from one IP. Wait 15 minutes, or run `docker compose restart`. |
-| Login works, but Claude still can't use the tools (401 in the logs) | `PUBLIC_URL` doesn't match the URL in Claude. Both must use the same scheme and host, and the connector URL must be exactly `PUBLIC_URL` + `/mcp`. Fix it, restart, and reconnect. |
-| `421 Invalid Host header` in the logs | The domain in the request differs from the `PUBLIC_URL` host. Fix `PUBLIC_URL`, or add the extra name to `EXTRA_ALLOWED_HOSTS`. |
-| Container not `healthy` | Run `docker compose logs`. Usually `PUBLIC_URL` or `AUTH_PASSWORD_HASH` is missing or malformed. |
+| Claude: *"couldn't connect"* | Check [step 7](#7-verify) from outside. Common causes: DNS, firewall (80/443), Caddy not reloaded, or a URL without `/mcp`. |
+| Log: `Rejected client registration with redirect_uris=[…]` | Claude used a new callback URL. Add it to `ALLOWED_REDIRECT_URIS` (comma-separated, keep the defaults). |
+| *"Sign-in link expired"* | The sign-in page is valid for 10 minutes. Click **Connect** in Claude again. |
+| *"Too many failed attempts from your network"* | 5 failed sign-ins from one IP within 15 minutes. Wait, or run `docker compose restart`. |
+| *"Your access is disabled / has expired"* | Enable the person or change the end date in the admin console. |
+| A person sees fewer tools than expected | Tools are filtered per person. Check **Users → person → Access**. |
+| Tool error *"Daily limit reached"* | Quota used up. It resets at midnight (`TIMEZONE`), or raise the quota. |
+| *"This link no longer works"* | Invite and reset links work once and expire after 72 h. Create a new one. |
+| Admin console says *"Misdirected request"* (421) | The browser's host doesn't match the `ADMIN_URL` host exactly. |
+| Admin console: *"Cross-origin request blocked"* (403) | Forms must be submitted from `ADMIN_URL` itself. Check that Caddy passes the original `Host` header (it does by default). |
+| Lost access to the authenticator | `docker compose exec flights-mcp python -m flights_mcp reset-admin <name>` |
+| Log out every Claude connection | `docker compose exec flights-mcp python -m flights_mcp revoke-all` |
 
 ### Search results
 
 | Symptom | Cause / fix |
 |---|---|
-| Tool error *"…cookie-consent page…"* | Google's EU consent cookie changed. Update `CONSENT_COOKIE` (see below). |
-| Tool error *"…rate-limiting or showing a CAPTCHA…"* | Google is blocking the vserver's IP. Wait, or set `SCRAPE_PROXY`. Prefer a residential proxy. |
-| Tool error *"…verification page…gave up after 3 attempts"* | Google's occasional bot check. Just ask again. If it happens often, the IP is suspicious to Google, and `SCRAPE_PROXY` helps. |
-| Tool error *"…unexpected format…"* | Google changed its page. fast-flights needs an update (see [Development](#development--releasing)). |
-
-### Getting a fresh `CONSENT_COOKIE`
-
-1. Open google.com in a private browser window, from an EU connection, and click *Reject all*.
-2. Copy the value of the `SOCS` cookie from the browser's developer tools.
-3. Set `CONSENT_COOKIE=SOCS=<value>` in `.env`.
+| *"…cookie-consent page…"* | Google's EU consent cookie changed. Get a fresh `SOCS` value: open google.com in a private window, click *Reject all*, copy the cookie from the developer tools. Set `CONSENT_COOKIE=SOCS=<value>`. |
+| *"…rate-limiting or showing a CAPTCHA…"* | Google is blocking the vserver's IP. Wait, or set `SCRAPE_PROXY` (residential proxies work best). |
+| *"…verification page…gave up after 3 attempts"* | Google's occasional bot check. Ask again. If it happens often, use `SCRAPE_PROXY`. |
+| *"…unexpected format…"* | Google changed its page and fast-flights needs an update (see [Development](#development--releasing)). |
 
 ---
 
 ## Configuration reference
 
-All settings are environment variables in `.env`.
-
 | Variable | Default | Description |
 |---|---|---|
-| `PUBLIC_URL` | **required** | Public origin, e.g. `https://flights.example.com`. Used as the OAuth issuer. Tokens are bound to `PUBLIC_URL/mcp`. |
-| `AUTH_PASSWORD_HASH` | **required** | Output of `hash-password` (`scrypt:…`, contains no `$`). |
-| `DEFAULT_CURRENCY` | `EUR` | Default currency (ISO code). |
-| `DEFAULT_LANGUAGE` | `de` | Language of airport and airline names (`de`, `en-GB`, `en-US`, `fr`, …). |
-| `ACCESS_TOKEN_TTL` | `3600` | Access token lifetime in seconds. |
-| `REFRESH_TOKEN_TTL` | `7776000` | Refresh token lifetime in seconds (90 days). After that you log in again. |
-| `CACHE_TTL` | `900` | Seconds that identical searches are answered from memory. |
-| `MAX_CONCURRENT_SCRAPES` | `2` | Maximum parallel requests to Google. |
-| `SCRAPE_PROXY` | – | Proxy for requests to Google, e.g. `http://user:pass@host:port` or `socks5://…`. |
+| `PUBLIC_URL` | **required** | Public origin. Used as the OAuth issuer; tokens are bound to `PUBLIC_URL/mcp`. |
+| `ADMIN_URL` | – | Admin console origin. If unset, the admin console is disabled. Must use a different host than `PUBLIC_URL`. |
+| `ADMIN_PORT` | `8001` | Port of the admin console inside the container. |
+| `DEFAULT_CURRENCY` / `DEFAULT_LANGUAGE` | `EUR` / `de` | Search defaults. |
+| `DEFAULT_DAILY_QUOTA` | `100` | Quota for new users, in Google searches per day. |
+| `TIMEZONE` | `Europe/Berlin` | Day boundary for quotas and the times shown in the console. |
+| `ACTIVITY_RETENTION_DAYS` | `90` | How long the activity log is kept. |
+| `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `3600` / `7776000` | Seconds. After the refresh lifetime (90 days), people sign in again. |
+| `CACHE_TTL` | `900` | Seconds that identical searches are served from memory. |
+| `MAX_CONCURRENT_SCRAPES` | `2` | Parallel requests to Google. |
+| `SCRAPE_PROXY` | – | Proxy for Google requests (`http://…` or `socks5://…`). |
 | `CONSENT_COOKIE` | built-in | Cookie that skips Google's EU consent page. |
-| `ALLOWED_REDIRECT_URIS` | Claude callbacks | Allowlist for OAuth client registration (comma-separated). |
-| `ALLOW_LOCALHOST_REDIRECTS` | `0` | `1` allows `http://localhost` redirects and origins. For local testing only. |
-| `FORWARDED_ALLOW_IPS` | `*` | Which proxies may set `X-Forwarded-For`. Fine because only Caddy can reach the port. |
+| `ALLOWED_REDIRECT_URIS` | Claude callbacks | Allowlist for OAuth client registration. |
+| `ALLOW_LOCALHOST_REDIRECTS` | `0` | `1` allows localhost redirects and origins. For local testing only. |
+| `FORWARDED_ALLOW_IPS` | `*` | Which proxies may set `X-Forwarded-For`. Safe only when nothing but Caddy can reach the ports. |
 | `EXTRA_ALLOWED_HOSTS` | – | Additional host names accepted on `/mcp`. |
-| `MAX_CLIENTS` | `50` | Maximum stored OAuth client registrations. The oldest unused ones are evicted. |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, … |
-| `DATA_DIR` | `/data` | Location of the SQLite database. Keep the image default. |
-| `HOST` / `PORT` | `0.0.0.0` / `8000` | Listen address inside the container. If you change `PORT`, change the compose port mapping too. |
+| `MAX_CLIENTS` | `50` | Stored OAuth client registrations; the oldest unused ones are evicted. |
+| `DATA_DIR` | `/data` | SQLite location. Keep the image default. |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | Listen address of the public site inside the container. |
+| `LOG_LEVEL` | `INFO` | |
 
-Container CLI:
+CLI (inside the container):
 
 ```sh
-docker compose exec flights-mcp python -m flights_mcp revoke-all   # log out everything
-docker run --rm -it <image> hash-password                         # new password hash
-docker run --rm <image> probe --origin MUC --destination BCN       # scrape check
+python -m flights_mcp create-admin <name>     # one-time admin setup link
+python -m flights_mcp reset-admin <name>      # new setup link (password + authenticator)
+python -m flights_mcp create-user <name> [--name "Display"] [--tools a,b] [--quota N]
+python -m flights_mcp revoke-all              # sign out every Claude connection
+python -m flights_mcp probe [--origin MUC --destination BCN]
 ```
 
 ---
 
-## Security notes
+## Security
 
-- **Password:** access requires your password. Only scrypt hashes are stored. Each IP gets 5 failed attempts per 15 minutes.
-- **Client registration:** OAuth clients may only register with Claude's callback URLs, so a stolen login link can't send a code anywhere else. PKCE is mandatory.
-- **Tokens:** tokens are random, stored as SHA-256 hashes, and bound to `PUBLIC_URL/mcp` (RFC 8707). Refresh tokens are single-use and rotated on each refresh.
-- **Request checks:** `/mcp` only accepts the configured `Host` and refuses foreign browser origins. This protects against DNS rebinding.
-- **Container:** runs as non-root uid 10001 with a read-only root filesystem and all capabilities dropped. Only `127.0.0.1` is published.
-- **Proxy trust:** the IP-based login throttle trusts `X-Forwarded-For` from Caddy. If you put another proxy or CDN in front of Caddy, configure Caddy's `trusted_proxies`. Otherwise attackers can spoof their IP and bypass the throttle.
+### Accounts
+
+- **Personal accounts:** every person has their own account. Passwords are hashed with **argon2id**. Hashing runs at limited concurrency, so a burst of attempts can't exhaust memory.
+- **Password rules:** at least 12 characters (14 for admins). Passwords must not be among the 10,000 most common or contain the username.
+- **Invite and reset links:** these and the sign-in pages use random tokens that are **stored only as SHA-256 hashes**. They are single use and expire (invites 72 h, sign-in 10 min, admin setup 15 min).
+- **Sign-in throttling:**
+  - 5 failures per IP in 15 minutes.
+  - Repeated failures on one account are slowed down progressively. There is no hard lock, so nobody can lock a friend out.
+  - Unknown usernames take the same time as wrong passwords.
+
+### Tokens and access checks
+
+- **Tokens:** random and stored hashed. They are bound to `PUBLIC_URL/mcp` (RFC 8707). Refresh tokens rotate on every use, and a replayed refresh token is rejected.
+- **Devices:** each Claude connection is a "device". Signing it out invalidates all of its tokens at once.
+- **Checks on every request:** each request re-checks the user's status and expiry, so disabling someone is instant.
+  - Tool permissions are enforced on the server: forbidden tools are hidden from the tool list and rejected when called.
+  - Quota is charged atomically before Google is contacted.
+- **Client registration:** OAuth clients may register only with Claude's callback URLs. Registrations are rate-limited per IP.
+
+### Admin console
+
+- **Separate site:** its own host name and port. Requests with a different `Host` are rejected.
+- **Sign-in:** password + **TOTP** (RFC 6238, codes can't be replayed).
+- **Sessions:** server-side, with a `__Host-` cookie set to `Secure`, `HttpOnly` and `SameSite=Strict`. Idle timeout is 30 minutes, absolute limit 12 hours.
+- **Forms:** every one carries a CSRF token, and the request must come from the exact admin origin.
+- **Sensitive actions:** deleting a user or creating a password-reset link needs a fresh authenticator code.
+- **Audit:** every admin action is written to the activity log.
+
+### Browser and container hardening
+
+- **Web pages:** strict CSP (no inline scripts or styles, no third-party resources), HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: same-origin`, `no-store`. All dynamic content is HTML-escaped.
+- **Container:** runs as non-root uid 10001 with a read-only root filesystem and all capabilities dropped. Ports are published on `127.0.0.1` only.
+
+### Things to know
+
+- **Proxy trust:** the IP throttles trust `X-Forwarded-For` from Caddy. If you put a CDN or another proxy in front of Caddy, configure Caddy's `trusted_proxies`. Otherwise clients can spoof their IP.
+- **Links in logs:** invite, setup and sign-in links appear in Caddy's and the container's access logs. They are single use and short-lived, but treat the logs accordingly.
+- **Authenticator secrets:** stored in the database, just like the password hashes. Protect the volume and its backups.
 
 ---
 
 ## Limitations
 
-- **Round trips:** Google returns the **outbound** options with the **round-trip total price**. Choose the return flight on Google Flights via the link.
-- **Multi-city:** Google doesn't include multi-city prices in the page this server reads. Each leg is priced as a separate one-way ticket. The link opens the real multi-city search, which may be cheaper or more expensive.
-- **Accuracy:** prices and availability are a snapshot. Always confirm on Google Flights or with the airline before booking.
-- **Pinned fast-flights version:** fast-flights is pinned to upstream commit `4261437` (after 3.1.0). That commit includes the fixes for missing result groups and the full result set. Without them, most results are lost.
+- **Round trips:** Google returns outbound options with the **round-trip total price**. The return flight is chosen on Google Flights via the link.
+- **Multi-city:** each leg is priced as a separate one-way ticket. The link opens the real multi-city search.
+- **Snapshots:** prices are a snapshot. Always confirm before booking.
+- **Pinned fast-flights version:** fast-flights is pinned to upstream commit `4261437` (after 3.1.0), which includes the fixes for missing result groups. Without them, most results are lost.
 
 ---
 
@@ -375,68 +455,56 @@ docker run --rm <image> probe --origin MUC --destination BCN       # scrape chec
 
 ```sh
 uv sync
-uv run pytest            # unit tests + OAuth end-to-end (no network)
-uv run pytest -m live    # real Google Flights searches
-uv run python -m flights_mcp probe --origin MUC --destination BCN
+uv run pytest -W error     # unit, OAuth, access control, admin console (no network)
+uv run pytest -m live      # real Google Flights searches
 ```
 
-### Local run with MCP Inspector
+Local run:
 
 ```sh
-export PUBLIC_URL=http://localhost:8000 ALLOW_LOCALHOST_REDIRECTS=1 DATA_DIR=./data
-export AUTH_PASSWORD_HASH="$(echo 'local-test-password' | uv run python -m flights_mcp hash-password --stdin)"
+export PUBLIC_URL=http://localhost:8000 ADMIN_URL=http://localhost:8001 ALLOW_LOCALHOST_REDIRECTS=1 DATA_DIR=./data
+uv run python -m flights_mcp create-admin me     # open the printed link
 uv run python -m flights_mcp serve
-npx @modelcontextprotocol/inspector   # Transport: Streamable HTTP, URL: http://localhost:8000/mcp
+npx @modelcontextprotocol/inspector               # Streamable HTTP → http://localhost:8000/mcp
+```
+
+Screenshots in this README use fictional demo data. To regenerate them (uses Playwright with the system Chromium):
+
+```sh
+uv run python scripts/screenshots.py
 ```
 
 ### Release
 
-The release uses podman, builds for amd64, and pushes to private GHCR. One-time setup: log in with a token that has `write:packages`:
+The release builds with podman for amd64 and pushes to private GHCR:
 
 ```sh
-podman login ghcr.io -u moonwhaler
+podman login ghcr.io -u moonwhaler            # once; token needs write:packages
+# 1. bump version in pyproject.toml
+scripts/release.sh                            # tests → build → push :<version> and :latest
+git commit -am "release x.y.z" && git push    # the script does not touch git
 ```
 
-For each release:
-
-```sh
-# 1. bump version in pyproject.toml (e.g. 0.1.0 → 0.1.1), otherwise the old tag is overwritten
-# 2. test → build → push :<version> and :latest
-scripts/release.sh                   # or: scripts/release.sh --no-push  (build only)
-# 3. the script does not touch git: commit and push yourself
-git commit -am "release 0.1.1" && git push
-# 4. on the vserver
-docker compose pull && docker compose up -d
-```
-
-### Updating fast-flights
-
-Change the commit hash in `pyproject.toml`, then:
-
-```sh
-uv lock && uv sync && uv run pytest -m live
-```
-
-### Refreshing airport data
-
-The airport list comes from OurAirports and is public domain:
-
-```sh
-python3 scripts/update_airports.py
-```
+- **Updating fast-flights:** change the commit hash in `pyproject.toml`, then run `uv lock && uv sync && uv run pytest -m live`.
+- **Airport data:** `python3 scripts/update_airports.py` (OurAirports, public domain).
 
 ### Project layout
 
 ```
 src/flights_mcp/
-  server.py        app assembly (MCP + OAuth + routes)
-  tools.py         the four MCP tools
-  scraper.py       Google Flights fetching, retries, cache, normalization
-  airports.py      offline airport search (data/airports.csv)
-  config.py        environment settings
-  auth/            OAuth provider, SQLite store, login page, password hashing
+  server.py          app assembly, both servers, shutdown
+  tools.py           the four MCP tools (quota charged after validation)
+  access.py          per-user tool filtering, quota, activity logging (MCP middleware)
+  scraper.py         Google Flights fetching, retries, cache, normalization
+  users.py           users, invites, quotas, activity
+  db.py              SQLite + versioned migrations
+  auth/              OAuth provider + token store (token families = devices)
+  public/pages.py    sign-in and invite pages
+  admin/             admin console (app, sessions, setup links)
+  security/          argon2id + password policy, TOTP
+  templates/ static/ shared design system (boarding pass, light/dark)
 ```
 
 ## License
 
-MIT. fast-flights is MIT, © AWeirdDev. Airport data: OurAirports (public domain).
+MIT. fast-flights is MIT, © AWeirdDev. Airport data: OurAirports (public domain). Common-password list: SecLists (MIT).

@@ -1,0 +1,44 @@
+{% extends "admin/layout.html" %}
+{% block title %}Users · Flights for Claude{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Passengers</p>
+    <h1>Users</h1>
+  </div>
+  <a class="btn" href="/users/new">Invite someone</a>
+</div>
+{% if notice %}<div class="alert ok" role="status">{{ notice }}</div>{% endif %}
+{% if users %}
+<section class="panel flush" aria-label="Users">
+  <ul class="userlist">
+  {% for u in users %}
+    {% set used = usage.get(u.id, 0) %}
+    <li class="userrow">
+      <div class="who-cell">
+        <a href="/users/{{ u.id }}">{{ u.name }}</a>
+        <span class="mono">{{ u.username }} · seen {{ u.last_seen_at|ago }}</span>
+      </div>
+      <div class="tools-cell chips" aria-label="Tools">
+        {% for key in TOOLS %}<span class="chip{% if key not in u.tools %} off{% endif %}" title="{{ TOOLS[key].label }}">{{ key }}</span>{% endfor %}
+      </div>
+      <div class="quota-cell quota">
+        <span>{{ used }} / {{ u.daily_quota }} searches today</span>
+        <span class="bar{% if u.daily_quota and used >= u.daily_quota %} full{% elif u.daily_quota and used * 10 >= u.daily_quota * 8 %} high{% endif %}"><span class="{{ used|pct_class(u.daily_quota) }}"></span></span>
+      </div>
+      <div class="status-cell">
+        <span class="badge {{ u.state }}">{{ u.state|capitalize }}</span>
+        {% if u.expires_at %}<span class="faint">until {{ u.expires_at|date }}</span>{% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% else %}
+<section class="panel empty">
+  <h2>No one on board yet</h2>
+  <p>Create a user to get a personal invite link. Your friend chooses their own password and connects Claude in a minute.</p>
+  <a class="btn" href="/users/new">Invite someone</a>
+</section>
+{% endif %}
+{% endblock %}

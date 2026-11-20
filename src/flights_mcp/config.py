@@ -36,7 +36,6 @@ def _list(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class Settings:
     public_url: str
-    auth_password_hash: str
     data_dir: Path = Path("/data")
     allowed_redirect_uris: tuple[str, ...] = DEFAULT_REDIRECT_URIS
     allow_localhost_redirects: bool = False
@@ -54,6 +53,15 @@ class Settings:
     log_level: str = "INFO"
     max_clients: int = 50
     extra_allowed_hosts: tuple[str, ...] = field(default_factory=tuple)
+    admin_url: str | None = None
+    admin_port: int = 8001
+    default_daily_quota: int = 100
+    activity_retention_days: int = 90
+    timezone: str = "Europe/Berlin"
+
+    @property
+    def admin_host(self) -> str | None:
+        return urlparse(self.admin_url).netloc if self.admin_url else None
 
     @property
     def issuer_url(self) -> str:
@@ -71,6 +79,10 @@ class Settings:
     def db_path(self) -> Path:
         return self.data_dir / "oauth.sqlite3"
 
+    @property
+    def connector_url(self) -> str:
+        return self.resource_url
+
     @classmethod
     def from_env(cls) -> Settings:
         public_url = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
@@ -79,14 +91,15 @@ class Settings:
         parsed = urlparse(public_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path not in {"", "/"}:
             raise RuntimeError("PUBLIC_URL must be an origin like https://flights.example.com (no path)")
-        password_hash = os.environ.get("AUTH_PASSWORD_HASH", "").strip()
-        if not password_hash:
-            raise RuntimeError(
-                "AUTH_PASSWORD_HASH is required; generate one with: python -m flights_mcp hash-password"
-            )
+        admin_url = os.environ.get("ADMIN_URL", "").strip().rstrip("/") or None
+        if admin_url:
+            parsed_admin = urlparse(admin_url)
+            if parsed_admin.scheme not in {"http", "https"} or not parsed_admin.netloc or parsed_admin.path not in {"", "/"}:
+                raise RuntimeError("ADMIN_URL must be an origin like https://flights-admin.example.com (no path)")
+            if parsed_admin.netloc == parsed.netloc:
+                raise RuntimeError("ADMIN_URL must use a different host name than PUBLIC_URL")
         return cls(
             public_url=public_url,
-            auth_password_hash=password_hash,
             data_dir=Path(os.environ.get("DATA_DIR", "/data")),
             allowed_redirect_uris=_list(os.environ.get("ALLOWED_REDIRECT_URIS"), DEFAULT_REDIRECT_URIS),
             allow_localhost_redirects=_bool(os.environ.get("ALLOW_LOCALHOST_REDIRECTS")),
@@ -104,4 +117,15 @@ class Settings:
             log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
             max_clients=_int("MAX_CLIENTS", 50),
             extra_allowed_hosts=_list(os.environ.get("EXTRA_ALLOWED_HOSTS"), ()),
+            admin_url=admin_url,
+            admin_port=_int("ADMIN_PORT", 8001),
+            default_daily_quota=_int("DEFAULT_DAILY_QUOTA", 100),
+            activity_retention_days=max(1, _int("ACTIVITY_RETENTION_DAYS", 90)),
+            timezone=os.environ.get("TIMEZONE", "Europe/Berlin").strip() or "Europe/Berlin",
         )
+
+    @staticmethod
+    def legacy_warnings() -> list[str]:
+        if os.environ.get("AUTH_PASSWORD_HASH"):
+            return ["AUTH_PASSWORD_HASH is obsolete since 0.2.0 and ignored; users sign in with their own accounts."]
+        return []

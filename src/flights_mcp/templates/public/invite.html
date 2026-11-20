@@ -1,0 +1,34 @@
+{% extends "pass.html" %}
+{% block title %}{% if purpose == "reset" %}New password{% else %}Welcome{% endif %} · Flights for Claude{% endblock %}
+{% block main %}
+{% if purpose == "reset" %}
+<p class="eyebrow">Password reset</p>
+<h1>Choose a new password</h1>
+<p class="lead">Set a new password for <strong>{{ user.username }}</strong>. Your Claude connections will be signed out and you connect once more.</p>
+{% else %}
+<p class="eyebrow">You're invited</p>
+<h1>Welcome aboard, {{ user.name }}</h1>
+<p class="lead">Choose a password for your username <strong>{{ user.username }}</strong>. You need it once, when you connect Claude.</p>
+{% endif %}
+{% if errors %}
+<div class="alert error" role="alert">Please fix this:<ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+<form method="post" action="/invite/{{ token }}">
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="{{ min_length }}" maxlength="256" required autofocus
+      data-meter="#meter" data-username="{{ user.username }}" aria-describedby="pw-hint">
+    <div class="meter" id="meter" data-level="0" data-label="#meter-label" hidden><span></span></div>
+    <span class="hint" id="pw-hint">At least {{ min_length }} characters. A short sentence works well. <span id="meter-label"></span></span>
+  </div>
+  <div class="field">
+    <label for="confirm">Repeat password</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+  </div>
+  <button class="btn block" type="submit">Save password</button>
+</form>
+{% endblock %}
+{% block stub %}
+<div><dt>Passenger</dt><dd>{{ user.username }}</dd></div>
+<div><dt>Valid until</dt><dd>{{ expires_at|datetime }}</dd></div>
+{% endblock %}

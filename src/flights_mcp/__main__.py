@@ -1,19 +1,25 @@
-"""CLI entry point: serve | hash-password | revoke-all."""
+"""CLI: serve | create-admin | reset-admin | create-user | revoke-all | probe."""
 
 from __future__ import annotations
 
 import argparse
-import getpass
 import sys
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="flights_mcp", description="Google Flights MCP server")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("serve", help="Run the HTTP server (configured via environment variables)")
-    hp = sub.add_parser("hash-password", help="Generate AUTH_PASSWORD_HASH")
-    hp.add_argument("--stdin", action="store_true", help="Read the password from stdin instead of prompting")
-    sub.add_parser("revoke-all", help="Delete all issued tokens and pending logins")
+    sub.add_parser("serve", help="Run the MCP server (and the admin console if ADMIN_URL is set)")
+    ca = sub.add_parser("create-admin", help="Create an admin and print a one-time setup link")
+    ca.add_argument("username")
+    ra = sub.add_parser("reset-admin", help="Print a new setup link for an admin (resets password + authenticator)")
+    ra.add_argument("username")
+    cu = sub.add_parser("create-user", help="Create a user and print an invite link")
+    cu.add_argument("username")
+    cu.add_argument("--name", default="", help="Display name")
+    cu.add_argument("--tools", default="", help="Comma-separated tool names (default: all)")
+    cu.add_argument("--quota", type=int, default=None, help="Daily search quota")
+    sub.add_parser("revoke-all", help="Sign out every Claude connection")
     pr = sub.add_parser("probe", help="Run one live Google Flights search to check scraping from this host")
     pr.add_argument("--origin", default="FRA")
     pr.add_argument("--destination", default="LIS")
@@ -23,38 +29,55 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "probe":
         return _probe(args.origin, args.destination, args.days_ahead)
 
-    if args.command == "hash-password":
-        from .auth.passwords import hash_password
-
-        if args.stdin:
-            password = sys.stdin.readline().rstrip("\n")
-        else:
-            password = getpass.getpass("Password (min. 12 chars): ")
-            if getpass.getpass("Repeat: ") != password:
-                print("Passwords do not match", file=sys.stderr)
-                return 1
-        try:
-            print(hash_password(password))
-        except ValueError as exc:
-            print(exc, file=sys.stderr)
-            return 1
-        return 0
-
     from .config import Settings
 
     settings = Settings.from_env()
+    if args.command == "serve":
+        from .server import serve
 
-    if args.command == "revoke-all":
-        from .auth.store import Store
-
-        removed = Store(settings.db_path).revoke_all()
-        print(f"Removed {removed} tokens/codes/pending logins. Clients must sign in again.")
+        serve(settings)
         return 0
 
-    from .server import serve
+    from .admin.store import AdminStore
+    from .auth.store import Store
+    from .db import Database
+    from .users import UserError, UserStore
 
-    serve(settings)
-    return 0
+    db = Database(settings.db_path)
+    try:
+        if args.command in ("create-admin", "reset-admin"):
+            if not settings.admin_url:
+                print("ADMIN_URL is not set; the admin console is disabled.", file=sys.stderr)
+                return 1
+            admins = AdminStore(db)
+            try:
+                token = admins.create_admin(args.username) if args.command == "create-admin" else admins.new_setup_link(args.username)
+            except UserError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            print(f"Open this link within 15 minutes to set the password and authenticator for {args.username.lower()}:")
+            print(f"  {settings.admin_url}/setup/{token}")
+            return 0
+        if args.command == "create-user":
+            users = UserStore(db, timezone=settings.timezone, default_quota=settings.default_daily_quota)
+            tools = [t.strip() for t in args.tools.split(",") if t.strip()] or None
+            try:
+                user = users.create(args.username, display_name=args.name, tools=tools, daily_quota=args.quota)
+            except UserError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            token = users.create_invite(user.id)
+            users.log(actor="cli", kind="admin_action", status="ok", user=user, summary="created user via CLI")
+            print(f"Invite link for {user.username} (valid 72 h, single use):")
+            print(f"  {settings.public_url}/invite/{token}")
+            return 0
+        if args.command == "revoke-all":
+            removed = Store(db).revoke_all()
+            print(f"Signed out {removed} connections/pending logins.")
+            return 0
+    finally:
+        db.close()
+    return 1
 
 
 def _probe(origin: str, destination: str, days_ahead: int) -> int:

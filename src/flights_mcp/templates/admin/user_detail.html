@@ -1,0 +1,111 @@
+{% extends "admin/layout.html" %}
+{% block title %}{{ user.name }} · Flights for Claude{% endblock %}
+{% block content %}
+<a class="crumb" href="/users">← Users</a>
+<div class="page-head">
+  <div>
+    <p class="eyebrow mono">{{ user.username }}</p>
+    <h1>{{ user.name }} <span class="badge {{ user.state }}">{{ user.state|capitalize }}</span></h1>
+  </div>
+</div>
+{% if notice %}<div class="alert ok" role="status">{{ notice }}</div>{% endif %}
+{% if errors %}<div class="alert error" role="alert">{% for e in errors %}{{ e }} {% endfor %}</div>{% endif %}
+
+<div class="grid-2">
+  <form class="panel" method="post" action="/users/{{ user.id }}">
+    <h2>Access</h2>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="display_name">Name</label>
+      <input id="display_name" name="display_name" type="text" maxlength="60" value="{{ user.display_name }}">
+    </div>
+    {% with selected_tools=user.tools, quota_value=user.daily_quota, expires_value=expires_value %}
+    {% include "admin/_access_fields.html" %}
+    {% endwith %}
+    <div class="quota">
+      <span>{{ used }} of {{ user.daily_quota }} searches used today</span>
+      <span class="bar{% if user.daily_quota and used >= user.daily_quota %} full{% endif %}"><span class="{{ used|pct_class(user.daily_quota) }}"></span></span>
+    </div>
+    <div class="actions"><button class="btn" type="submit">Save changes</button></div>
+  </form>
+
+  <div class="stack">
+    <section class="panel">
+      <h2>Sign-in</h2>
+      <dl class="kv">
+        <dt>Username</dt><dd class="mono">{{ user.username }}</dd>
+        <dt>Password</dt><dd>{% if user.password_hash %}Set{% else %}Not yet — waiting for invite{% endif %}</dd>
+        <dt>Open link</dt><dd>{% if invite %}{{ invite.purpose|capitalize }} link valid until {{ invite.expires_at|datetime }}{% else %}None{% endif %}</dd>
+        <dt>Created</dt><dd>{{ user.created_at|datetime }}</dd>
+        <dt>Last active</dt><dd>{{ user.last_seen_at|ago }}</dd>
+      </dl>
+      <hr class="rule">
+      {% if user.password_hash %}
+      <form method="post" action="/users/{{ user.id }}/link" class="actions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="visually-hidden" for="reset-code">Authenticator code</label>
+        <input id="reset-code" name="code" class="code-input narrow" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
+        <button class="btn quiet" type="submit">Create password-reset link</button>
+      </form>
+      <p class="faint">Needs a current authenticator code. Saving the new password signs out all their devices.</p>
+      {% else %}
+      <form method="post" action="/users/{{ user.id }}/link" class="actions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn quiet" type="submit">Create new invite link</button>
+      </form>
+      {% endif %}
+      <hr class="rule">
+      <form method="post" action="/users/{{ user.id }}/status" class="actions"
+        {% if user.status != "disabled" %}data-confirm="{{ user.name }} loses access immediately and all their Claude connections are signed out."{% endif %}>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if user.status == "disabled" %}
+        <input type="hidden" name="action" value="enable"><button class="btn quiet" type="submit">Enable access</button>
+        {% else %}
+        <input type="hidden" name="action" value="disable"><button class="btn danger" type="submit">Disable access</button>
+        {% endif %}
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Connected devices</h2>
+      {% if devices %}
+      <div class="table-scroll"><table class="board">
+        <thead><tr><th>App</th><th>Connected</th><th>Last used</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody>
+        {% for d in devices %}
+          <tr>
+            <td>{{ d.client_name }}</td>
+            <td class="mono">{{ d.created_at|date }}</td>
+            <td class="mono">{{ d.last_used_at|ago }}</td>
+            <td>
+              <form method="post" action="/users/{{ user.id }}/devices/{{ d.family_id }}/revoke" class="inline-form" data-confirm="This Claude connection is signed out. {{ user.name }} can connect again with their password.">
+                <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn small danger" type="submit">Sign out</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <p class="muted">No Claude connections yet.</p>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+<section class="panel" aria-labelledby="recent">
+  <div class="page-head"><h2 id="recent">Recent activity</h2><a href="/activity?user={{ user.id }}">See all</a></div>
+  {% include "admin/_activity_table.html" %}
+</section>
+
+<section class="panel danger-zone">
+  <h2>Delete user</h2>
+  <p class="muted">Removes {{ user.name }}, their connections and quota history. Activity entries stay for the audit trail.</p>
+  <form method="post" action="/users/{{ user.id }}/delete" class="actions" data-confirm="Delete {{ user.name }} permanently? This can't be undone.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="visually-hidden" for="delete-code">Authenticator code</label>
+    <input id="delete-code" name="code" class="code-input narrow" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
+    <button class="btn danger" type="submit">Delete {{ user.username }}</button>
+  </form>
+</section>
+{% endblock %}

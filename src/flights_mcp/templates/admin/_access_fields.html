@@ -1,0 +1,23 @@
+<fieldset class="field">
+  <legend class="label">Tools this person can use</legend>
+  <div class="toggles">
+  {% for key, tool in TOOLS.items() %}
+    <label class="toggle">
+      <input type="checkbox" name="tools" value="{{ key }}" {% if key in selected_tools %}checked{% endif %}>
+      <span><b>{{ key }}</b><small>{{ tool.hint }}</small></span>
+    </label>
+  {% endfor %}
+  </div>
+</fieldset>
+<div class="grid-2">
+  <div class="field">
+    <label for="daily_quota">Daily quota</label>
+    <input id="daily_quota" name="daily_quota" type="number" min="0" max="10000" step="1" value="{{ quota_value }}" required>
+    <span class="hint">Google searches per day. A date scan counts one per day searched, multi-city one per leg.</span>
+  </div>
+  <div class="field">
+    <label for="expires">Access until <span class="faint">(optional)</span></label>
+    <input id="expires" name="expires" type="date" value="{{ expires_value }}">
+    <span class="hint">Leave empty for no end date.</span>
+  </div>
+</div>

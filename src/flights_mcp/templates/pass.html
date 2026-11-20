@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block body %}
+<main class="gate">
+  <article class="pass">
+    <section class="pass-main">
+      <div class="brand"><img src="/static/logo.svg" alt="" width="30" height="30"><span>Flights for Claude</span></div>
+      {% block main %}{% endblock %}
+    </section>
+    <aside class="pass-stub" aria-label="Pass details">
+      <div class="route" aria-hidden="true">
+        <span class="label">From</span>
+        <span class="code">{% block stub_from %}CLD{% endblock %}</span>
+        <span class="arrow">→</span>
+        <span class="label">To</span>
+        <span class="code">{% block stub_to %}FLT{% endblock %}</span>
+      </div>
+      <dl class="stub-meta">{% block stub %}{% endblock %}</dl>
+    </aside>
+  </article>
+</main>
+{% endblock %}

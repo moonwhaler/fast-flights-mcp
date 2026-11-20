@@ -1,6 +1,17 @@
+# Public site: Claude connects here, friends open invite links here.
 flights.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8000
-	# If Caddy itself runs in Docker on the same network instead:
-	# reverse_proxy flights-mcp:8000
 }
+
+# Admin console (password + authenticator app).
+flights-admin.example.com {
+	encode zstd gzip
+	# Optional extra layer: only allow your own networks.
+	# @blocked not remote_ip 203.0.113.0/24 2001:db8::/32
+	# respond @blocked 403
+	reverse_proxy 127.0.0.1:8001
+}
+
+# If Caddy runs in Docker on the same network instead, use
+#   reverse_proxy flights-mcp:8000   and   reverse_proxy flights-mcp:8001

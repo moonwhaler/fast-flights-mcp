@@ -31,7 +31,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PORT=8000
 USER 10001
 VOLUME ["/data"]
-EXPOSE 8000
+EXPOSE 8000 8001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('PORT', '8000'), timeout=4)"]
 ENTRYPOINT ["python", "-m", "flights_mcp"]

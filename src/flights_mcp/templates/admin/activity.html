@@ -1,0 +1,29 @@
+{% extends "admin/layout.html" %}
+{% block title %}Activity · Flights for Claude{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="eyebrow">Departures board</p><h1>Activity</h1></div></div>
+<form class="filters" method="get" action="/activity">
+  <div class="field"><label for="f-user">Person</label>
+    <select id="f-user" name="user"><option value="">Everyone</option>
+    {% for u in users %}<option value="{{ u.id }}" {% if filters.user == u.id %}selected{% endif %}>{{ u.name }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="f-kind">Event</label>
+    <select id="f-kind" name="kind"><option value="">All events</option>
+    {% for k, label in [("tool", "Tool calls"), ("login_ok", "Sign-ins"), ("login_fail", "Failed sign-ins"), ("invite_accepted", "Passwords set"), ("admin_action", "Admin actions")] %}
+      <option value="{{ k }}" {% if filters.kind == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="f-status">Result</label>
+    <select id="f-status" name="status"><option value="">Any result</option>
+    {% for k, label in [("ok", "OK"), ("error", "Error"), ("denied", "Denied"), ("quota", "Quota")] %}
+      <option value="{{ k }}" {% if filters.status == k %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <button class="btn quiet" type="submit">Apply filters</button>
+</form>
+<section class="panel">
+  {% with activity=rows, show_user=true %}{% include "admin/_activity_table.html" %}{% endwith %}
+  <div class="pager">
+    <span>{{ total }} entries · page {{ page_no }} of {{ pages }}</span>
+    <span class="actions">
+      {% if page_no > 1 %}<a class="btn small quiet" href="/activity?{{ prev_q }}">Newer</a>{% endif %}
+      {% if page_no < pages %}<a class="btn small quiet" href="/activity?{{ next_q }}">Older</a>{% endif %}
+    </span>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,40 @@
+{% extends "pass.html" %}
+{% block title %}Admin setup · Flights for Claude{% endblock %}
+{% block main %}
+<p class="eyebrow">Admin setup</p>
+<h1>Secure your admin access</h1>
+<p class="lead">Choose a password for <strong>{{ admin_name }}</strong> and add this account to your authenticator app.</p>
+{% if errors %}
+<div class="alert error" role="alert">Please fix this:<ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+<form method="post" action="/setup/{{ token }}">
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="{{ min_length }}" maxlength="256" required autofocus
+      data-meter="#meter" data-username="{{ admin_name }}">
+    <div class="meter" id="meter" data-level="0" data-label="#meter-label" hidden><span></span></div>
+    <span class="hint">At least {{ min_length }} characters. <span id="meter-label"></span></span>
+  </div>
+  <div class="field">
+    <label for="confirm">Repeat password</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+  </div>
+  <h2>Authenticator app</h2>
+  <p class="muted">Scan the code with an authenticator app (1Password, Aegis, Google Authenticator, …).</p>
+  <div class="qr"><img src="{{ qr }}" alt="QR code for your authenticator app" width="200" height="200"></div>
+  <p class="faint">Can't scan? Enter this key manually:</p>
+  <div class="copybox"><code id="secret">{{ secret }}</code><button type="button" class="btn small quiet" data-copy="#secret" hidden>Copy</button></div>
+  <div class="field">
+    <label for="code">Code from the app</label>
+    <input id="code" name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required placeholder="000000">
+  </div>
+  <button class="btn block" type="submit">Activate admin access</button>
+</form>
+<p class="fineprint">This link works once and expires 15 minutes after it was created.</p>
+{% endblock %}
+{% block stub_from %}ADM{% endblock %}
+{% block stub_to %}OPS{% endblock %}
+{% block stub %}
+<div><dt>Crew</dt><dd>{{ admin_name }}</dd></div>
+<div><dt>Gate</dt><dd>{{ gate }}</dd></div>
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "admin/layout.html" %}
+{% block title %}Account · Flights for Claude{% endblock %}
+{% block content %}
+<div class="page-head"><div><p class="eyebrow">Crew</p><h1>Your account</h1></div></div>
+{% if errors %}<div class="alert error" role="alert"><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+<div class="grid-2">
+  <form class="panel" method="post" action="/account/password">
+    <h2>Change password</h2>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="text" name="username" value="{{ admin.username }}" autocomplete="username" hidden>
+    <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required></div>
+    <div class="field"><label for="password">New password</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="{{ min_length }}" required data-meter="#meter" data-username="{{ admin.username }}">
+      <div class="meter" id="meter" data-level="0" data-label="#meter-label" hidden><span></span></div>
+      <span class="hint">At least {{ min_length }} characters. <span id="meter-label"></span></span></div>
+    <div class="field"><label for="confirm">Repeat new password</label><input id="confirm" name="confirm" type="password" autocomplete="new-password" required></div>
+    <div class="field"><label for="code">Authenticator code</label><input id="code" name="code" class="code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required></div>
+    <div class="actions"><button class="btn" type="submit">Change password</button></div>
+    <p class="faint">You'll be signed out everywhere and sign in again with the new password.</p>
+  </form>
+  <section class="panel">
+    <h2>Sessions</h2>
+    <dl class="kv">
+      <dt>Signed in as</dt><dd class="mono">{{ admin.username }}</dd>
+      <dt>This session</dt><dd>since {{ session_started|datetime }}</dd>
+      <dt>Last sign-in</dt><dd>{{ admin.last_login_at|datetime }}</dd>
+    </dl>
+    <hr class="rule">
+    <form method="post" action="/account/signout-all" data-confirm="All admin sessions, including this one, are signed out.">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn quiet" type="submit">Sign out everywhere</button>
+    </form>
+    <hr class="rule">
+    <h3>Authenticator</h3>
+    <p class="muted">Lost your phone? On the server, run <code>python -m flights_mcp reset-admin {{ admin.username }}</code> to get a new setup link.</p>
+  </section>
+</div>
+{% endblock %}

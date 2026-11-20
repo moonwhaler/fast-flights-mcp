@@ -1,0 +1,17 @@
+{% extends "admin/layout.html" %}
+{% block title %}Link ready · Flights for Claude{% endblock %}
+{% block content %}
+<a class="crumb" href="/users/{{ user.id }}">← {{ user.name }}</a>
+<div class="page-head">
+  <div>
+    <p class="eyebrow">{% if purpose == "reset" %}Password reset{% else %}Invite{% endif %}</p>
+    <h1>{% if purpose == "reset" %}Reset link for {{ user.name }}{% else %}Invite link for {{ user.name }}{% endif %}</h1>
+  </div>
+</div>
+<section class="panel">
+  <p class="muted">Send this link to {{ user.name }} through a channel you trust. It works once{% if expires_at %} and expires {{ expires_at|datetime }}{% endif %}. You won't see it again — create a new one if it gets lost.</p>
+  <div class="copybox"><code id="invite-link">{{ link }}</code><button type="button" class="btn small" data-copy="#invite-link" hidden>Copy link</button></div>
+  {% if purpose == "reset" %}<p class="faint">When the new password is saved, all of their Claude connections are signed out.</p>{% endif %}
+  <div class="actions" ><a class="btn quiet" href="/users/{{ user.id }}">Open {{ user.name }}</a><a class="btn quiet" href="/users">All users</a></div>
+</section>
+{% endblock %}

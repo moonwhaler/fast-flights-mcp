@@ -1,0 +1,19 @@
+{% extends "pass.html" %}
+{% block title %}You're all set · Flights for Claude{% endblock %}
+{% block main %}
+<p class="eyebrow">Password saved</p>
+<h1>You're all set, {{ user.name }}</h1>
+<p class="lead">Add flight search to Claude once. It then works in every Claude app you're signed in to, including your phone.</p>
+<ol class="steps">
+  <li><span>On <a href="https://claude.ai" rel="noopener noreferrer">claude.ai</a>, open <strong>Settings → Connectors</strong> and choose <strong>Add custom connector</strong>.</span></li>
+  <li><span>Name it <strong>Google Flights</strong> and paste this server URL:
+    <span class="copybox"><code id="connector-url">{{ connector_url }}</code><button type="button" class="btn small quiet" data-copy="#connector-url" hidden>Copy</button></span></span></li>
+  <li><span>Select <strong>Connect</strong> and sign in as <strong>{{ user.username }}</strong> with your new password.</span></li>
+  <li><span>Ask Claude, for example: <em>“Flights from Munich to Lisbon next Friday, cheapest first.”</em></span></li>
+</ol>
+<p class="fineprint">You can close this page now.</p>
+{% endblock %}
+{% block stub %}
+<div><dt>Passenger</dt><dd>{{ user.username }}</dd></div>
+<div><dt>Status</dt><dd>Ready</dd></div>
+{% endblock %}

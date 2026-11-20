@@ -1,64 +1,99 @@
-"""Application assembly: MCP server + OAuth + login + health check."""
+"""Application assembly: MCP server + OAuth + public pages, the admin console, and serving."""
 
 from __future__ import annotations
 
 import logging
+import signal
+from dataclasses import dataclass
 
+import anyio
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
-from .auth.login import register_login_routes
-from .auth.passwords import validate_hash_format
-from .auth.provider import SCOPE, OwnerOAuthProvider
+from .access import AccessControl
+from .admin.app import build_admin_app
+from .admin.store import AdminStore
+from .auth.provider import SCOPE, UserOAuthProvider
 from .auth.store import Store
 from .config import Settings
+from .db import Database
+from .public.pages import register_public_pages
 from .scraper import FlightScraper
+from .throttle import SlidingWindow
 from .tools import INSTRUCTIONS, register_tools
+from .users import UserStore
+from .web import Renderer, static_mount
 
 log = logging.getLogger(__name__)
 
 
-def build_server(settings: Settings, store: Store | None = None) -> tuple[MCPServer, OwnerOAuthProvider]:
-    validate_hash_format(settings.auth_password_hash)
-    store = store or Store(settings.db_path)
-    provider = OwnerOAuthProvider(settings, store)
+@dataclass
+class Components:
+    settings: Settings
+    db: Database
+    store: Store
+    users: UserStore
+    admins: AdminStore
+    provider: UserOAuthProvider
+    access: AccessControl
+    renderer: Renderer
+
+
+def build_components(settings: Settings, db: Database | None = None) -> Components:
+    db = db or Database(settings.db_path)
+    store = Store(db)
+    users = UserStore(db, timezone=settings.timezone, default_quota=settings.default_daily_quota)
+    return Components(
+        settings=settings,
+        db=db,
+        store=store,
+        users=users,
+        admins=AdminStore(db),
+        provider=UserOAuthProvider(settings, store, users),
+        access=AccessControl(users),
+        renderer=Renderer(settings.timezone),
+    )
+
+
+def build_server(c: Components) -> MCPServer:
+    s = c.settings
     server = MCPServer(
         name="google-flights",
         title="Google Flights",
         instructions=INSTRUCTIONS,
         version=__version__,
-        auth_server_provider=provider,
+        auth_server_provider=c.provider,
         auth=AuthSettings(
-            issuer_url=settings.issuer_url,
-            resource_server_url=settings.resource_url,
-            client_registration_options=ClientRegistrationOptions(
-                enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]
-            ),
+            issuer_url=s.issuer_url,
+            resource_server_url=s.resource_url,
+            client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
             revocation_options=RevocationOptions(enabled=True),
             required_scopes=[SCOPE],
             validate_token_resource=True,
         ),
-        log_level=settings.log_level,  # type: ignore[arg-type]
+        middleware=[c.access],
+        log_level=s.log_level,  # type: ignore[arg-type]
     )
     scraper = FlightScraper(
-        consent_cookie=settings.consent_cookie,
-        proxy=settings.scrape_proxy,
-        cache_ttl=settings.cache_ttl,
-        max_concurrent=settings.max_concurrent_scrapes,
+        consent_cookie=s.consent_cookie,
+        proxy=s.scrape_proxy,
+        cache_ttl=s.cache_ttl,
+        max_concurrent=s.max_concurrent_scrapes,
     )
-    register_tools(server, scraper, settings)
-    register_login_routes(server, provider, settings)
+    register_tools(server, scraper, s, c.access)
+    register_public_pages(server, settings=s, provider=c.provider, store=c.store, users=c.users, renderer=c.renderer)
 
     @server.custom_route("/healthz", methods=["GET"], include_in_schema=False)
     async def healthz(_: Request) -> Response:
         return JSONResponse({"status": "ok", "version": __version__})
 
-    return server, provider
+    return server
 
 
 def transport_security(settings: Settings) -> TransportSecuritySettings:
@@ -74,28 +109,132 @@ def transport_security(settings: Settings) -> TransportSecuritySettings:
     )
 
 
-def build_app(settings: Settings, store: Store | None = None) -> Starlette:
-    server, _ = build_server(settings, store)
-    return server.streamable_http_app(
+class RegisterRateLimit:
+    """Per-IP limit on unauthenticated dynamic client registration."""
+
+    def __init__(self, app: ASGIApp, limit: int = 20, window: int = 3600) -> None:
+        self.app = app
+        self.window = SlidingWindow(limit=limit, window=window)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] == "/register" and scope["method"] == "POST":
+            ip = (scope.get("client") or ("unknown", 0))[0]
+            if self.window.blocked(ip):
+                await PlainTextResponse("Too many registrations", status_code=429)(scope, receive, send)
+                return
+            self.window.hit(ip)
+        await self.app(scope, receive, send)
+
+
+def build_public_app(c: Components) -> ASGIApp:
+    app: Starlette = build_server(c).streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,
-        transport_security=transport_security(settings),
-        host=settings.host,
+        transport_security=transport_security(c.settings),
+        host=c.settings.host,
     )
+    app.router.routes.append(static_mount())
+    return RegisterRateLimit(app)
+
+
+def build_app(settings: Settings, db: Database | None = None) -> ASGIApp:
+    """Public app only (used by tests and when ADMIN_URL is unset)."""
+    return build_public_app(build_components(settings, db))
+
+
+def build_apps(settings: Settings, db: Database | None = None) -> tuple[Components, ASGIApp, ASGIApp | None]:
+    c = build_components(settings, db)
+    public = build_public_app(c)
+    admin = (
+        build_admin_app(settings=settings, users=c.users, oauth_store=c.store, admins=c.admins, renderer=c.renderer)
+        if settings.admin_url
+        else None
+    )
+    return c, public, admin
 
 
 def serve(settings: Settings) -> None:
     import uvicorn
 
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    app = build_app(settings)
-    log.info("Serving MCP on %s:%s (public %s)", settings.host, settings.port, settings.resource_url)
-    uvicorn.run(
-        app,
-        host=settings.host,
-        port=settings.port,
-        proxy_headers=True,
-        forwarded_allow_ips=settings.forwarded_allow_ips,
-        log_level=settings.log_level.lower(),
-        server_header=False,
-    )
+    for warning in settings.legacy_warnings():
+        log.warning(warning)
+    c, public, admin = build_apps(settings)
+
+    class Server(uvicorn.Server):
+        # Signals are handled once below for both servers.
+        def install_signal_handlers(self) -> None:  # uvicorn < 0.29
+            pass
+
+        def capture_signals(self):  # uvicorn >= 0.29
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    def make(app: ASGIApp, port: int) -> Server:
+        return Server(
+            uvicorn.Config(
+                app,
+                host=settings.host,
+                port=port,
+                proxy_headers=True,
+                forwarded_allow_ips=settings.forwarded_allow_ips,
+                log_level=settings.log_level.lower(),
+                server_header=False,
+                lifespan="on",
+            )
+        )
+
+    servers = [make(public, settings.port)]
+    log.info("Public MCP endpoint on :%s → %s", settings.port, settings.resource_url)
+    if admin is not None:
+        servers.append(make(admin, settings.admin_port))
+        log.info("Admin console on :%s → %s", settings.admin_port, settings.admin_url)
+    else:
+        log.info("Admin console disabled (set ADMIN_URL to enable)")
+
+    async def housekeeping() -> None:
+        while True:
+            try:
+                c.store.purge_expired()
+                removed = c.users.prune_activity(settings.activity_retention_days)
+                if removed:
+                    log.info("Pruned %d old activity entries", removed)
+            except Exception:
+                log.exception("Housekeeping failed")
+            await anyio.sleep(6 * 3600)
+
+    def stop() -> None:
+        for srv in servers:
+            srv.should_exit = True
+
+    async def watch(srv: Server) -> None:
+        await srv.serve()
+        if not all(other.should_exit for other in servers):
+            log.error("A server stopped unexpectedly; shutting down the process")
+            stop()
+
+    async def main() -> None:
+        async with anyio.create_task_group() as tg:
+
+            async def signals() -> None:
+                with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as received:
+                    async for _ in received:
+                        log.info("Shutting down")
+                        stop()
+                        return
+
+            async def run_servers() -> None:
+                async with anyio.create_task_group() as inner:
+                    for srv in servers:
+                        inner.start_soon(watch, srv)
+                tg.cancel_scope.cancel()  # all servers stopped: end housekeeping and signal tasks
+
+            tg.start_soon(signals)
+            tg.start_soon(housekeeping)
+            tg.start_soon(run_servers)
+
+    try:
+        anyio.run(main)
+    except KeyboardInterrupt:
+        pass

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block body %}
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/users"><img src="/static/logo.svg" alt="" width="30" height="30"><span>Flights for Claude <small>Admin</small></span></a>
+    <nav class="nav" aria-label="Main">
+      <a href="/users" {% if nav == "users" %}aria-current="page"{% endif %}>Users</a>
+      <a href="/activity" {% if nav == "activity" %}aria-current="page"{% endif %}>Activity</a>
+      <a href="/account" {% if nav == "account" %}aria-current="page"{% endif %}>Account</a>
+    </nav>
+    <span class="who">{{ admin.username }}</span>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn small quiet" type="submit">Sign out</button></form>
+  </div>
+</header>
+<main class="page">
+{% block content %}{% endblock %}
+</main>
+{% endblock %}
