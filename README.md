@@ -61,6 +61,8 @@ Results come in **EUR, in German**, by default. You can override both in any req
 
 ## Server setup
 
+> Throughout this guide, replace **`flights.example.com`** with your own domain. That includes the `curl` checks, `.env`, the Caddyfile and the connector URL.
+
 ### Step 1: DNS
 
 Create an `A` (and/or `AAAA`) record for `flights.example.com` pointing to your vserver. Check that it resolves:
@@ -71,12 +73,21 @@ dig +short flights.example.com
 
 ### Step 2: Log in to the GitHub container registry
 
-On the vserver:
+The image is private, so Docker on the vserver has to log in first.
 
-```sh
-docker login ghcr.io -u moonwhaler
-# Password: paste the personal access token with read:packages
-```
+1. Create a **classic** token at <https://github.com/settings/tokens/new> with only the `read:packages` scope. Fine-grained tokens don't work reliably with GHCR.
+2. Log in on the vserver as the same user that runs Docker (usually root). The token isn't saved to your shell history:
+
+   ```sh
+   read -rs GHCR_TOKEN && echo "$GHCR_TOKEN" | docker login ghcr.io -u moonwhaler --password-stdin; unset GHCR_TOKEN
+   # paste the token, press Enter → "Login Succeeded"
+   ```
+
+3. If the login succeeds but `docker pull` still reports `unauthorized`:
+   - Make sure the token has `read:packages`.
+   - Check that `ghcr.io` appears under `auths` in `~/.docker/config.json`. A `credsStore` entry may be keeping it elsewhere.
+
+Don't reuse your workstation's `gh` token here. The vserver only needs read access.
 
 ### Step 3: Check that Google Flights answers from your vserver
 
@@ -260,8 +271,10 @@ Logins and tokens are kept, because they live on the `flights-data` volume.
 
 **Backup:** the only state is the volume. If you lose it, Claude just asks you to log in again.
 
+The volume is named `<folder>_flights-data`, e.g. `flights_flights-data` for `/opt/stacks/flights`. Check the exact name with `docker volume ls`.
+
 ```sh
-docker run --rm -v flights-mcp_flights-data:/data -v "$PWD":/backup alpine tar czf /backup/flights-data.tgz -C /data .
+docker run --rm -v flights_flights-data:/data -v "$PWD":/backup alpine tar czf /backup/flights-data.tgz -C /data .
 ```
 
 ---
@@ -325,6 +338,8 @@ All settings are environment variables in `.env`.
 | `EXTRA_ALLOWED_HOSTS` | – | Additional host names accepted on `/mcp`. |
 | `MAX_CLIENTS` | `50` | Maximum stored OAuth client registrations. The oldest unused ones are evicted. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, … |
+| `DATA_DIR` | `/data` | Location of the SQLite database. Keep the image default. |
+| `HOST` / `PORT` | `0.0.0.0` / `8000` | Listen address inside the container. If you change `PORT`, change the compose port mapping too. |
 
 Container CLI:
 
@@ -376,12 +391,22 @@ npx @modelcontextprotocol/inspector   # Transport: Streamable HTTP, URL: http://
 
 ### Release
 
-The release uses podman, builds for amd64, and pushes to private GHCR:
+The release uses podman, builds for amd64, and pushes to private GHCR. One-time setup: log in with a token that has `write:packages`:
 
 ```sh
-podman login ghcr.io -u moonwhaler   # token needs write:packages
-scripts/release.sh                   # tests → build → push :<version> and :latest
-scripts/release.sh --no-push         # build only
+podman login ghcr.io -u moonwhaler
+```
+
+For each release:
+
+```sh
+# 1. bump version in pyproject.toml (e.g. 0.1.0 → 0.1.1), otherwise the old tag is overwritten
+# 2. test → build → push :<version> and :latest
+scripts/release.sh                   # or: scripts/release.sh --no-push  (build only)
+# 3. the script does not touch git: commit and push yourself
+git commit -am "release 0.1.1" && git push
+# 4. on the vserver
+docker compose pull && docker compose up -d
 ```
 
 ### Updating fast-flights
