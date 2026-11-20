@@ -1,0 +1,19 @@
+services:
+  flights-mcp:
+    image: ghcr.io/moonwhaler/fast-flights-mcp:latest
+    container_name: flights-mcp
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"   # only Caddy on the host talks to it
+    volumes:
+      - flights-data:/data      # OAuth clients + tokens (SQLite)
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  flights-data:

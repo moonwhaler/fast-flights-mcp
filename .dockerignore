@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+data
+**/__pycache__
+.pytest_cache
+tests
+scripts
+*.md
+!README.md
+compose*.yaml
+Caddyfile*

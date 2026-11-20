@@ -1,0 +1,38 @@
+[project]
+name = "fast-flights-mcp"
+version = "0.1.0"
+description = "Remote MCP server (Streamable HTTP + OAuth 2.1) for Google Flights search via fast-flights"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "mcp==2.3.0",
+    "fast-flights @ git+https://github.com/AWeirdDev/flights@4261437c506b228d20969910178a19e6d1bd2592",
+    "primp>=2.0,<3",
+    "typing_extensions>=4.12",
+    "uvicorn[standard]>=0.32",
+]
+
+[project.scripts]
+fast-flights-mcp = "flights_mcp.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flights_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: hits Google Flights over the network (opt-in: pytest -m live)"]
+addopts = "-m 'not live'"
+
+[tool.hatch.metadata]
+allow-direct-references = true

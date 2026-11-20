@@ -1,0 +1,6 @@
+flights.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8000
+	# If Caddy itself runs in Docker on the same network instead:
+	# reverse_proxy flights-mcp:8000
+}
