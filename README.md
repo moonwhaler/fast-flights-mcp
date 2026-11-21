@@ -4,6 +4,12 @@ Search Google Flights from the **Claude app** (Android, iOS, web and desktop), a
 
 This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on your own server behind Caddy, and everyone adds it to Claude as a **custom connector**. It scrapes Google Flights with [fast-flights](https://github.com/AWeirdDev/flights).
 
+The Docker image is **public** on the GitHub container registry. No login or token is needed to pull it:
+
+```sh
+docker pull ghcr.io/moonwhaler/fast-flights-mcp:latest     # or pin a release, e.g. :0.2.0
+```
+
 Access works like this:
 - **Personal accounts:** every person gets their own account through an invite link.
 - **Admin console:** a separate, 2FA-protected console controls who may use which tool, how much, and until when.
@@ -99,7 +105,6 @@ What the admin console can do:
 - **Two DNS names** pointing at it:
   - one for the public site, e.g. `flights.example.com`
   - one for the admin console, e.g. `flights-admin.example.com`
-- A **GitHub personal access token (classic)** with only `read:packages`, so the vserver can pull the private image.
 - An **authenticator app** for the admin login, e.g. 1Password, Aegis, or Google Authenticator.
 - A Claude plan that supports **custom connectors**, for everyone who wants to use it.
 
@@ -118,18 +123,9 @@ dig +short flights.example.com
 dig +short flights-admin.example.com
 ```
 
-### 2. Log in to the GitHub container registry
+### 2. Check that Google answers your vserver
 
-1. Create a **classic** token at <https://github.com/settings/tokens/new> with only the `read:packages` scope.
-2. On the vserver, log in as the user that runs Docker:
-
-   ```sh
-   read -rs GHCR_TOKEN && echo "$GHCR_TOKEN" | docker login ghcr.io -u moonwhaler --password-stdin; unset GHCR_TOKEN
-   ```
-
-If `docker pull` later says `unauthorized`, either the token lacks `read:packages`, or `ghcr.io` is missing under `auths` in `~/.docker/config.json`.
-
-### 3. Check that Google answers your vserver
+This also pulls the image (public, no registry login needed):
 
 ```sh
 docker run --rm ghcr.io/moonwhaler/fast-flights-mcp:latest probe
@@ -138,13 +134,13 @@ docker run --rm ghcr.io/moonwhaler/fast-flights-mcp:latest probe
 
 If the probe fails, see [Troubleshooting](#search-results).
 
-### 4. Compose file and `.env`
+### 3. Compose file and `.env`
 
 ```sh
 sudo mkdir -p /opt/flights-mcp && cd /opt/flights-mcp
 ```
 
-Create **`compose.yaml`** (same as `compose.example.yaml`):
+Create **`compose.yaml`** (same as `compose.example.yaml`). Use `:latest` to follow releases, or pin a version such as `:0.2.0` and change it when you update:
 
 ```yaml
 services:
@@ -184,7 +180,7 @@ TIMEZONE=Europe/Berlin
 
 Both URLs are origins only: no path and no trailing slash. They must use **different** host names.
 
-### 5. Start
+### 4. Start
 
 ```sh
 docker compose up -d
@@ -192,7 +188,7 @@ docker compose ps        # "healthy" after ~15 s
 docker compose logs -f
 ```
 
-### 6. Caddy
+### 5. Caddy
 
 Add both sites to your Caddyfile (see `Caddyfile.example`), then run `sudo systemctl reload caddy`:
 
@@ -213,7 +209,7 @@ flights-admin.example.com {
 
 Caddy handles TLS, streaming responses and `X-Forwarded-For` automatically. Don't put basic auth in front of the public site: Anthropic's servers have to reach it.
 
-### 7. Verify
+### 6. Verify
 
 ```sh
 curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.0"}
@@ -305,7 +301,7 @@ Every answer includes a **Google Flights link** to check the price and book.
 
 ## Updating
 
-On your workstation, bump the version and run `scripts/release.sh`. Then on the vserver:
+New versions are published to the same public image. On the vserver:
 
 ```sh
 cd /opt/flights-mcp
@@ -338,7 +334,7 @@ Check the logs first: `docker compose logs --tail 100 flights-mcp`.
 
 | Symptom | Cause / fix |
 |---|---|
-| Claude: *"couldn't connect"* | Check [step 7](#7-verify) from outside. Common causes: DNS, firewall (80/443), Caddy not reloaded, or a URL without `/mcp`. |
+| Claude: *"couldn't connect"* | Check [step 6](#6-verify) from outside. Common causes: DNS, firewall (80/443), Caddy not reloaded, or a URL without `/mcp`. |
 | Log: `Rejected client registration with redirect_uris=[…]` | Claude used a new callback URL. Add it to `ALLOWED_REDIRECT_URIS` (comma-separated, keep the defaults). |
 | *"Sign-in link expired"* | The sign-in page is valid for 10 minutes. Click **Connect** in Claude again. |
 | *"Too many failed attempts from your network"* | 5 failed sign-ins from one IP within 15 minutes. Wait, or run `docker compose restart`. |
@@ -350,6 +346,7 @@ Check the logs first: `docker compose logs --tail 100 flights-mcp`.
 | Admin console: *"Cross-origin request blocked"* (403) | Forms must be submitted from `ADMIN_URL` itself. Check that Caddy passes the original `Host` header (it does by default). |
 | Lost access to the authenticator | `docker compose exec flights-mcp python -m flights_mcp reset-admin <name>` |
 | Log out every Claude connection | `docker compose exec flights-mcp python -m flights_mcp revoke-all` |
+| `docker pull`: `denied` or `unauthorized` | The image is public, so this comes from an old, revoked registry login on the server. Run `docker logout ghcr.io` and pull again. |
 
 ### Search results
 
@@ -476,7 +473,7 @@ uv run python scripts/screenshots.py
 
 ### Release
 
-The release builds with podman for amd64 and pushes to private GHCR:
+Releases are built with podman for amd64 and pushed to the public GHCR package `ghcr.io/moonwhaler/fast-flights-mcp` (maintainer only):
 
 ```sh
 podman login ghcr.io -u moonwhaler            # once; token needs write:packages
