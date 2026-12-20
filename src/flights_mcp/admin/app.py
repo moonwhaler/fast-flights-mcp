@@ -33,7 +33,7 @@ from ..security.passwords import (
     password_problems,
     verify_password_async,
 )
-from ..throttle import SlidingWindow
+from ..throttle import SlidingWindow, network_of
 from ..users import ALL_TOOLS, User, UserError, UserStore
 from ..web import Renderer, security_headers, static_mount
 from .store import SESSION_ABSOLUTE, AdminStore, Session
@@ -168,19 +168,19 @@ def build_admin_app(
         def fail(message: str = "Those details don't match. Check username, password and code.", status: int = 401) -> Response:
             return render("admin/login.html", {"error": message, "username": username, "gate": settings.admin_host}, status)
 
-        if ip_failures.blocked(ip) or account_failures.blocked(username or "-"):
+        if ip_failures.blocked(network_of(ip)) or account_failures.blocked(username or "-"):
             return fail("Too many failed attempts. Wait 15 minutes and try again.", 429)
         admin = admins.by_username(username) if username else None
         usable = admin if admin and admin.status == "active" else None
         ok = await verify_password_async(password, usable.password_hash if usable else None)
         step = totp.verify(usable.totp_secret or "", code, last_step=usable.totp_last_step) if (ok and usable) else None
         if not (ok and usable and step is not None and admins.consume_totp_step(usable.id, step)):
-            ip_failures.hit(ip)
+            ip_failures.hit(network_of(ip))
             account_failures.hit(username or "-")
             users.log(actor=f"admin:{username or '?'}", kind="login_fail", status="error", summary="admin console", ip=ip)
             log.warning("Failed admin login for %r from %s", username, ip)
             return fail()
-        ip_failures.reset(ip)
+        ip_failures.reset(network_of(ip))
         account_failures.reset(username)
         sid = admins.create_session(usable.id, ip, request.headers.get("user-agent", ""))
         admins.mark_login(usable.id)

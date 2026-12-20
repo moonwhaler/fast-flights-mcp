@@ -4,6 +4,7 @@ import sqlite3
 from flights_mcp.db import SCHEMA_VERSION, Database
 from flights_mcp.security import totp
 from flights_mcp.security.passwords import hash_password, password_problems, verify_password
+from flights_mcp.throttle import network_of
 
 RFC_SECRET = base64.b32encode(b"12345678901234567890").decode()
 
@@ -83,3 +84,9 @@ def test_migration_from_unversioned_0_1_database_warns(tmp_path, caplog):
     assert db.version == SCHEMA_VERSION
     assert any("signed out" in r.message for r in caplog.records)
     db.close()
+
+
+def test_throttle_key_covers_an_ipv6_network():
+    assert network_of("2001:db8:1:2::1") == network_of("2001:db8:1:2:ffff::9") != network_of("2001:db8:1:3::1")
+    assert network_of("::ffff:203.0.113.7") == network_of("203.0.113.7") == "203.0.113.7"
+    assert network_of("unknown") == "unknown"

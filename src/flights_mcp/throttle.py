@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
+from ipaddress import IPv6Address, IPv6Network, ip_address
 
 
 class SlidingWindow:
@@ -42,6 +43,17 @@ class SlidingWindow:
 
     def reset(self, key: str) -> None:
         self._events.pop(key, None)
+
+
+def network_of(address: str) -> str:
+    """Throttle key of a client: its IPv4 address, or the /64 network one IPv6 customer controls."""
+    try:
+        ip = ip_address(address)
+    except ValueError:
+        return address
+    if not isinstance(ip, IPv6Address):
+        return address
+    return str(ip.ipv4_mapped or IPv6Network((int(ip), 64), strict=False))
 
 
 def account_delay(failures: int) -> float:

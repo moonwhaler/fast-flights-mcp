@@ -13,7 +13,7 @@ from ..auth.provider import UserOAuthProvider
 from ..auth.store import Store
 from ..config import Settings
 from ..security.passwords import USER_MIN_LENGTH, hash_password_async, password_problems, verify_password_async
-from ..throttle import SlidingWindow, account_delay
+from ..throttle import SlidingWindow, account_delay, network_of
 from ..users import UserStore
 from ..web import Renderer
 
@@ -82,7 +82,7 @@ def register_public_pages(
         info = provider.pending_for_display(req) if req else None
         if not info:
             return expired()
-        if ip_failures.blocked(ip):
+        if ip_failures.blocked(network_of(ip)):
             log.warning("Login throttled for %s", ip)
             return login_page(
                 req, info, username=username, status=429,
@@ -92,7 +92,7 @@ def register_public_pages(
         user = users.by_username(username) if username else None
         ok = await verify_password_async(password, user.password_hash if user else None)
         if not ok or user is None:
-            ip_failures.hit(ip)
+            ip_failures.hit(network_of(ip))
             account_failures.hit(username or "-")
             await anyio.sleep(account_delay(account_failures.count(username or "-")))
             users.log(actor=username or "?", kind="login_fail", status="error", user=user, summary=info["client_name"], ip=ip)

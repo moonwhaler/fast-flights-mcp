@@ -7,7 +7,7 @@ This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on y
 The Docker image is **public** on the GitHub container registry. No login or token is needed to pull it:
 
 ```sh
-docker pull ghcr.io/moonwhaler/fast-flights-mcp:latest     # or pin a release, e.g. :0.2.0
+docker pull ghcr.io/moonwhaler/fast-flights-mcp:latest     # or pin a release, e.g. :0.2.1
 ```
 
 Access works like this:
@@ -140,7 +140,7 @@ If the probe fails, see [Troubleshooting](#search-results).
 sudo mkdir -p /opt/flights-mcp && cd /opt/flights-mcp
 ```
 
-Create **`compose.yaml`** (same as `compose.example.yaml`). Use `:latest` to follow releases, or pin a version such as `:0.2.0` and change it when you update:
+Create **`compose.yaml`** (same as `compose.example.yaml`). Use `:latest` to follow releases, or pin a version such as `:0.2.1` and change it when you update:
 
 ```yaml
 services:
@@ -212,7 +212,7 @@ Caddy handles TLS, streaming responses and `X-Forwarded-For` automatically. Don'
 ### 6. Verify
 
 ```sh
-curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.0"}
+curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.1"}
 curl -si -X POST https://flights.example.com/mcp | grep -i www-authenticate  # 401 + resource_metadata=…
 curl -si https://flights-admin.example.com/login | head -1                  # HTTP/2 200
 ```
@@ -308,10 +308,12 @@ cd /opt/flights-mcp
 docker compose pull && docker compose up -d && docker image prune -f
 ```
 
-All state lives on the `flights-data` volume. The volume is named `<folder>_flights-data`; check with `docker volume ls`. To back it up:
+All state lives on the `flights-data` volume. The volume is named `<folder>_flights-data`; check with `docker volume ls`. To back it up, stop the server so that the database files are complete:
 
 ```sh
+docker compose stop
 docker run --rm -v flights-mcp_flights-data:/data -v "$PWD":/backup alpine tar czf /backup/flights-data.tgz -C /data .
+docker compose start
 ```
 
 ### Upgrading from 0.1.x
@@ -404,7 +406,7 @@ python -m flights_mcp probe [--origin MUC --destination BCN]
 - **Password rules:** at least 12 characters (14 for admins). Passwords must not be among the 10,000 most common or contain the username.
 - **Invite and reset links:** these and the sign-in pages use random tokens that are **stored only as SHA-256 hashes**. They are single use and expire (invites 72 h, sign-in 10 min, admin setup 15 min).
 - **Sign-in throttling:**
-  - 5 failures per IP in 15 minutes.
+  - 5 failures per IPv4 address or IPv6 /64 network in 15 minutes.
   - Repeated failures on one account are slowed down progressively. There is no hard lock, so nobody can lock a friend out.
   - Unknown usernames take the same time as wrong passwords.
 
@@ -415,7 +417,7 @@ python -m flights_mcp probe [--origin MUC --destination BCN]
 - **Checks on every request:** each request re-checks the user's status and expiry, so disabling someone is instant.
   - Tool permissions are enforced on the server: forbidden tools are hidden from the tool list and rejected when called.
   - Quota is charged atomically before Google is contacted.
-- **Client registration:** OAuth clients may register only with Claude's callback URLs. Registrations are rate-limited per IP.
+- **Client registration:** OAuth clients may register only with Claude's callback URLs. Registrations are rate-limited per IPv4 address or IPv6 /64 network.
 
 ### Admin console
 
@@ -477,7 +479,7 @@ Releases are built with podman for amd64 and pushed to the public GHCR package `
 
 ```sh
 podman login ghcr.io -u moonwhaler            # once; token needs write:packages
-# 1. bump version in pyproject.toml
+# 1. bump version in pyproject.toml and commit; the script refuses published versions and local changes
 scripts/release.sh                            # tests → build → push :<version> and :latest
 git commit -am "release x.y.z" && git push    # the script does not touch git
 ```

@@ -25,7 +25,7 @@ from .config import Settings
 from .db import Database
 from .public.pages import register_public_pages
 from .scraper import FlightScraper
-from .throttle import SlidingWindow
+from .throttle import SlidingWindow, network_of
 from .tools import INSTRUCTIONS, register_tools
 from .users import UserStore
 from .web import Renderer, static_mount
@@ -118,11 +118,11 @@ class RegisterRateLimit:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"] == "/register" and scope["method"] == "POST":
-            ip = (scope.get("client") or ("unknown", 0))[0]
-            if self.window.blocked(ip):
+            network = network_of((scope.get("client") or ("unknown", 0))[0])
+            if self.window.blocked(network):
                 await PlainTextResponse("Too many registrations", status_code=429)(scope, receive, send)
                 return
-            self.window.hit(ip)
+            self.window.hit(network)
         await self.app(scope, receive, send)
 
 
