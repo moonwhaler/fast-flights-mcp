@@ -3,6 +3,7 @@
 import re
 import typing
 from datetime import date, timedelta
+from functools import partial
 from typing import Annotated, Any, Literal
 
 import anyio
@@ -83,6 +84,20 @@ def _airlines(values: list[str] | None) -> list[str] | None:
     return cleaned or None
 
 
+class GooglePassengers(Passengers):
+    """Passengers with the codes Google uses; fast-flights swaps the two infant codes."""
+
+    ADULT, CHILD, INFANT_ON_LAP, INFANT_IN_SEAT = 1, 2, 3, 4
+
+    def pb(self) -> list[int]:
+        return [
+            *[self.ADULT] * self.adults,
+            *[self.CHILD] * self.children,
+            *[self.INFANT_ON_LAP] * self.infants_on_lap,
+            *[self.INFANT_IN_SEAT] * self.infants_in_seat,
+        ]
+
+
 def _passengers(adults: int, children: int, infants_in_seat: int, infants_on_lap: int) -> Passengers:
     counts = (adults, children, infants_in_seat, infants_on_lap)
     if any(c < 0 for c in counts):
@@ -93,9 +108,31 @@ def _passengers(adults: int, children: int, infants_in_seat: int, infants_on_lap
         raise ToolError("At most 9 passengers per search")
     if infants_on_lap > adults:
         raise ToolError("Each infant on lap needs one adult")
-    return Passengers(
+    return GooglePassengers(
         adults=adults, children=children, infants_in_seat=infants_in_seat, infants_on_lap=infants_on_lap
     )
+
+
+def _legs(
+    src: str,
+    dst: str,
+    out: date,
+    ret: date | None,
+    *,
+    earliest_departure_hour: int | None = None,
+    latest_departure_hour: int | None = None,
+    **filters: Any,
+) -> list[FlightQuery]:
+    """Outbound leg plus, with `ret`, the return leg. Departure hours apply to the outbound leg only."""
+    legs = [
+        FlightQuery(
+            date=out.isoformat(), from_airport=src, to_airport=dst,
+            earliest_departure_hour=earliest_departure_hour, latest_departure_hour=latest_departure_hour, **filters,
+        )
+    ]
+    if ret:
+        legs.append(FlightQuery(date=ret.isoformat(), from_airport=dst, to_airport=src, **filters))
+    return legs
 
 
 class Locale:
@@ -131,12 +168,22 @@ class Leg(BaseModel):
 
 
 def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings, access: AccessControl) -> None:
-    async def run_query(query: Query) -> list[dict[str, Any]]:
-        try:
-            flights = await scraper.search(query)
-        except ScrapeError as exc:
-            raise ToolError(str(exc)) from exc
-        return [normalize(f, query.currency) for f in flights]
+    async def search_all(queries: list[Query]) -> list[list[dict[str, Any]] | ScrapeError]:
+        """Run searches concurrently. Only searches that Google answers count against the quota."""
+        access.charge(sum(not scraper.is_cached(query) for query in queries))
+        outcomes: list[list[dict[str, Any]] | ScrapeError] = [[] for _ in queries]
+
+        async def run(index: int, query: Query) -> None:
+            try:
+                outcomes[index] = [normalize(f, query.currency) for f in await scraper.search(query)]
+            except ScrapeError as exc:
+                access.refund(1)
+                outcomes[index] = exc
+
+        async with anyio.create_task_group() as tg:
+            for index, query in enumerate(queries):
+                tg.start_soon(run, index, query)
+        return outcomes
 
     @server.tool(
         title="Search flights",
@@ -185,29 +232,12 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
         pax = _passengers(adults, children, infants_in_seat, infants_on_lap)
         carriers = _airlines(airlines)
 
-        legs = [
-            FlightQuery(
-                date=out_date.isoformat(),
-                from_airport=src,
-                to_airport=dst,
-                max_stops=max_stops,
-                airlines=carriers,
-                earliest_departure_hour=_hour(earliest_departure_hour, "earliest_departure_hour"),
-                latest_departure_hour=_hour(latest_departure_hour, "latest_departure_hour"),
-                max_duration_minutes=max_duration_minutes,
-            )
-        ]
-        if ret_date:
-            legs.append(
-                FlightQuery(
-                    date=ret_date.isoformat(),
-                    from_airport=dst,
-                    to_airport=src,
-                    max_stops=max_stops,
-                    airlines=carriers,
-                    max_duration_minutes=max_duration_minutes,
-                )
-            )
+        legs = _legs(
+            src, dst, out_date, ret_date,
+            earliest_departure_hour=_hour(earliest_departure_hour, "earliest_departure_hour"),
+            latest_departure_hour=_hour(latest_departure_hour, "latest_departure_hour"),
+            max_stops=max_stops, airlines=carriers, max_duration_minutes=max_duration_minutes,
+        )
         query = create_query(
             flights=legs,
             seat=seat,
@@ -220,8 +250,10 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
             checked_bags=checked_bags,
             exclude_basic_economy=exclude_basic_economy,
         )
-        access.charge(1)
-        options = sort_options(await run_query(query), sort)
+        [outcome] = await search_all([query])
+        if isinstance(outcome, ScrapeError):
+            raise ToolError(str(outcome)) from outcome
+        options = sort_options(outcome, sort)
         notes = _unknown_airport_notes(src, dst)
         if ret_date:
             notes.append(
@@ -290,60 +322,35 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
         locale = Locale(settings, currency, language)
         pax = _passengers(adults, 0, 0, 0)
         carriers = _airlines(airlines)
-        access.charge(span)
+        build = partial(
+            create_query, seat=seat, trip="round-trip" if trip_length_days else "one-way", passengers=pax,
+            language=locale.language, currency=locale.currency, exclude_basic_economy=exclude_basic_economy,
+        )
+        days = [first + timedelta(days=offset) for offset in range(span)]
+        returns = [day + timedelta(days=trip_length_days) if trip_length_days else None for day in days]
+        queries = [
+            build(flights=_legs(
+                src, dst, day, ret, max_stops=max_stops, airlines=carriers, max_duration_minutes=max_duration_minutes,
+            ))
+            for day, ret in zip(days, returns)
+        ]
 
-        results: dict[str, dict[str, Any]] = {}
-
-        async def scan(day: date) -> None:
-            ret = day + timedelta(days=trip_length_days) if trip_length_days else None
-            legs = [
-                FlightQuery(
-                    date=day.isoformat(), from_airport=src, to_airport=dst, max_stops=max_stops,
-                    airlines=carriers, max_duration_minutes=max_duration_minutes,
-                )
-            ]
-            if ret:
-                legs.append(
-                    FlightQuery(
-                        date=ret.isoformat(), from_airport=dst, to_airport=src, max_stops=max_stops,
-                        airlines=carriers, max_duration_minutes=max_duration_minutes,
-                    )
-                )
-            query = create_query(
-                flights=legs, seat=seat, trip="round-trip" if ret else "one-way", passengers=pax,
-                language=locale.language, currency=locale.currency, exclude_basic_economy=exclude_basic_economy,
-            )
+        def entry_for(day: date, ret: date | None, query: Query, outcome: list[dict[str, Any]] | ScrapeError) -> dict[str, Any]:
             entry: dict[str, Any] = {"date": day.isoformat()}
             if ret:
                 entry["return_date"] = ret.isoformat()
-            try:
-                priced = [o for o in await run_query(query) if o["price"] is not None]
-            except ToolError as exc:
-                entry["error"] = str(exc)
-                results[day.isoformat()] = entry
-                return
+            if isinstance(outcome, ScrapeError):
+                return {**entry, "error": str(outcome)}
+            priced = [o for o in outcome if o["price"] is not None]
             if priced:
                 best = min(priced, key=lambda o: o["price"])
-                entry.update(
-                    price=best["price"],
-                    airlines=best["airlines"],
-                    stops=best["stops"],
-                    departure=best["departure"],
-                    arrival=best["arrival"],
-                    total_duration_min=best["total_duration_min"],
-                    options_found=len(priced),
-                )
+                fields = ("price", "airlines", "stops", "departure", "arrival", "total_duration_min")
+                entry.update({field: best[field] for field in fields})
             else:
                 entry["price"] = None
-                entry["options_found"] = 0
-            entry["google_flights_url"] = query.url()
-            results[day.isoformat()] = entry
+            return {**entry, "options_found": len(priced), "google_flights_url": query.url()}
 
-        async with anyio.create_task_group() as tg:
-            for offset in range(span):
-                tg.start_soon(scan, first + timedelta(days=offset))
-
-        dates = [results[k] for k in sorted(results)]
+        dates = [entry_for(*item) for item in zip(days, returns, queries, await search_all(queries))]
         priced_dates = [d for d in dates if d.get("price") is not None]
         cheapest = min(priced_dates, key=lambda d: d["price"]) if priced_dates else None
         errors = [d for d in dates if "error" in d]
@@ -397,41 +404,26 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
                 raise ToolError(f"Leg {index} departs before leg {index - 1}")
             parsed.append((src, dst, day))
 
-        access.charge(len(parsed))
-
-        def leg_query(src: str, dst: str, day: date) -> FlightQuery:
-            return FlightQuery(
-                date=day.isoformat(), from_airport=src, to_airport=dst, max_stops=max_stops, airlines=carriers
-            )
-
-        combined = create_query(
-            flights=[leg_query(*p) for p in parsed],
-            seat=seat, trip="multi-city", passengers=pax,
+        build = partial(
+            create_query, seat=seat, passengers=pax,
             language=locale.language, currency=locale.currency, exclude_basic_economy=exclude_basic_economy,
         )
-        results: list[dict[str, Any]] = [{} for _ in parsed]
+        flights = [_legs(src, dst, day, None, max_stops=max_stops, airlines=carriers) for src, dst, day in parsed]
+        combined = build(flights=[leg for [leg] in flights], trip="multi-city")
+        queries = [build(flights=leg, trip="one-way") for leg in flights]
 
-        async def scan(index: int, src: str, dst: str, day: date) -> None:
-            query = create_query(
-                flights=[leg_query(src, dst, day)], seat=seat, trip="one-way", passengers=pax,
-                language=locale.language, currency=locale.currency, exclude_basic_economy=exclude_basic_economy,
-            )
-            entry: dict[str, Any] = {"leg": index + 1, "origin": src, "destination": dst, "date": day.isoformat()}
-            try:
-                options = sort_options(await run_query(query), sort)
-            except ToolError as exc:
-                entry["error"] = str(exc)
+        results: list[dict[str, Any]] = []
+        for index, ((src, dst, day), query, outcome) in enumerate(zip(parsed, queries, await search_all(queries)), start=1):
+            entry: dict[str, Any] = {"leg": index, "origin": src, "destination": dst, "date": day.isoformat()}
+            if isinstance(outcome, ScrapeError):
+                entry["error"] = str(outcome)
             else:
-                priced = [o["price"] for o in options if o["price"] is not None]
-                entry["cheapest_price"] = min(priced) if priced else None
+                options = sort_options(outcome, sort)
+                entry["cheapest_price"] = min((o["price"] for o in options if o["price"] is not None), default=None)
                 entry["total_found"] = len(options)
                 entry["options"] = options[:per_leg_limit]
                 entry["google_flights_url"] = query.url()
-            results[index] = entry
-
-        async with anyio.create_task_group() as tg:
-            for index, (src, dst, day) in enumerate(parsed):
-                tg.start_soon(scan, index, src, dst, day)
+            results.append(entry)
 
         if all("error" in r for r in results):
             raise ToolError(f"All leg searches failed: {results[0]['error']}")
@@ -463,8 +455,8 @@ def register_tools(server: MCPServer, scraper: FlightScraper, settings: Settings
         annotations=LOCAL_READ_ONLY,
     )
     async def find_airport(
-        query: Annotated[str, Field(min_length=2, description="City, airport name or IATA code, e.g. 'Munich'")],
-        country: Annotated[str | None, Field(description="Optional country name or ISO code filter, e.g. 'DE'")] = None,
+        query: Annotated[str, Field(min_length=2, max_length=80, description="City, airport name or IATA code, e.g. 'Munich'")],
+        country: Annotated[str | None, Field(max_length=80, description="Optional country name or ISO code filter, e.g. 'DE'")] = None,
         limit: Annotated[int, Field(ge=1, le=25)] = 10,
     ) -> dict[str, Any]:
         access.charge(0)  # no Google request; still requires a valid user

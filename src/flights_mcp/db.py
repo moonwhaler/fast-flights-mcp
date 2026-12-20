@@ -156,7 +156,12 @@ CREATE INDEX access_family ON access_tokens(family_id);
 CREATE INDEX families_user ON token_families(user_id);
 """
 
-MIGRATIONS: tuple[str, ...] = (_V1, _V2)
+# v3 = used refresh tokens are kept until they expire, so a replay can be recognised.
+_V3 = """
+ALTER TABLE refresh_tokens ADD COLUMN used_at INTEGER;
+"""
+
+MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -169,7 +174,11 @@ class Database:
 
     def __init__(self, path: Path | str) -> None:
         if str(path) != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Holds password hashes and TOTP secrets; SQLite gives its -wal and -shm files the same mode.
+            path.touch(mode=0o600)
+            path.chmod(0o600)
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()

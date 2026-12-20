@@ -14,6 +14,8 @@ from starlette.staticfiles import StaticFiles
 
 from .users import TOOL_CATALOG
 
+MAX_BODY_BYTES = 256 * 1024
+
 
 def security_headers(*, form_action: str = "'self'", hsts: bool = True) -> dict[str, str]:
     headers = {

@@ -12,6 +12,7 @@ from typing import Any
 
 _SIZE_RANK = {"L": 0, "M": 1, "S": 2}
 _SIZE_LABEL = {"L": "large", "M": "medium", "S": "small"}
+MIN_SIMILARITY = 0.8
 
 
 def fold(text: str) -> str:
@@ -93,6 +94,12 @@ def get(iata: str) -> Airport | None:
     return None
 
 
+def _similarity(q: str, field: str) -> float:
+    matcher = difflib.SequenceMatcher(None, q, field)
+    # The upper bound is cheap and rules out almost every airport.
+    return matcher.ratio() if matcher.real_quick_ratio() >= MIN_SIMILARITY else 0.0
+
+
 def _score(entry: _Indexed, q: str) -> float:
     if len(q) == 3 and entry.airport.iata.lower() == q:
         return 100.0
@@ -112,11 +119,8 @@ def _score(entry: _Indexed, q: str) -> float:
         if all(token in haystack for token in tokens):
             return 60.0
     if len(q) >= 4:
-        ratio = max(
-            difflib.SequenceMatcher(None, q, entry.city).ratio(),
-            difflib.SequenceMatcher(None, q, entry.name).ratio(),
-        )
-        if ratio >= 0.8:
+        ratio = max(_similarity(q, entry.city), _similarity(q, entry.name))
+        if ratio >= MIN_SIMILARITY:
             return 40.0 * ratio
     return 0.0
 

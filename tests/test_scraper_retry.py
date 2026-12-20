@@ -63,3 +63,26 @@ def test_captcha_and_http_errors(monkeypatch):
     s = make([resp(status=500)], monkeypatch)
     with pytest.raises(ScrapeError, match="HTTP 500"):
         s._fetch_html(QUERY)
+
+
+def result_page(data: str) -> str:
+    return f"<script class=\"ds:1\">AF_initDataCallback({{key: 'ds:1', hash: '2', data:{data}}});</script>"
+
+
+@pytest.mark.parametrize("data", ["[], sideChannel: {}", "[null,null,null,null,1], sideChannel: {}"])
+def test_empty_answer_means_no_flights(monkeypatch, data):
+    s = make([resp(text=result_page(data))], monkeypatch)
+    assert s._fetch_sync(QUERY) == []
+
+
+def test_google_error_is_not_reported_as_no_flights(monkeypatch):
+    s = make([resp(text=result_page("null,errorHasStatus: true,"))], monkeypatch)
+    with pytest.raises(ScrapeError, match="answered with an error"):
+        s._fetch_sync(QUERY)
+
+
+def test_unknown_layout_is_reported(monkeypatch):
+    s = make([resp(text=result_page("[1,2], sideChannel: {}")), resp(text="<script class=\"ds:1\">data:{oops,</script>")], monkeypatch)
+    for _ in range(2):
+        with pytest.raises(ScrapeError, match="unexpected format"):
+            s._fetch_sync(QUERY)

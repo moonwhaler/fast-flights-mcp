@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-import anyio
 from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
@@ -13,7 +12,7 @@ from ..auth.provider import UserOAuthProvider
 from ..auth.store import Store
 from ..config import Settings
 from ..security.passwords import USER_MIN_LENGTH, hash_password_async, password_problems, verify_password_async
-from ..throttle import SlidingWindow, account_delay, network_of
+from ..throttle import LoginThrottle
 from ..users import UserStore
 from ..web import Renderer
 
@@ -33,8 +32,7 @@ def register_public_pages(
     users: UserStore,
     renderer: Renderer,
 ) -> None:
-    ip_failures = SlidingWindow(limit=5, window=15 * 60)
-    account_failures = SlidingWindow(limit=1_000_000, window=60 * 60)  # counts only, used for slow-down
+    throttle = LoginThrottle()
     hsts = settings.public_url.startswith("https://")
 
     def expired() -> Response:
@@ -82,7 +80,7 @@ def register_public_pages(
         info = provider.pending_for_display(req) if req else None
         if not info:
             return expired()
-        if ip_failures.blocked(network_of(ip)):
+        if not throttle.admit(ip):
             log.warning("Login throttled for %s", ip)
             return login_page(
                 req, info, username=username, status=429,
@@ -92,13 +90,12 @@ def register_public_pages(
         user = users.by_username(username) if username else None
         ok = await verify_password_async(password, user.password_hash if user else None)
         if not ok or user is None:
-            ip_failures.hit(network_of(ip))
-            account_failures.hit(username or "-")
-            await anyio.sleep(account_delay(account_failures.count(username or "-")))
+            await throttle.failed(username)
             users.log(actor=username or "?", kind="login_fail", status="error", user=user, summary=info["client_name"], ip=ip)
             log.warning("Failed login for %r from %s", username, ip)
             return login_page(req, info, username=username, error="Wrong username or password.", status=401)
 
+        throttle.succeeded(ip, username)
         if not user.can_sign_in():
             reason = "has expired" if user.is_expired() else "is disabled"
             users.log(actor=user.username, kind="login_fail", status="denied", user=user, summary=f"account {reason}", ip=ip)
@@ -107,7 +104,6 @@ def register_public_pages(
                 error=f"Your access {reason}. Ask the person who runs this server.",
             )
 
-        account_failures.reset(username)
         redirect = provider.complete_authorization(req, user)
         if not redirect:
             return expired()

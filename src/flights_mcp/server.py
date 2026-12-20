@@ -5,14 +5,20 @@ from __future__ import annotations
 import logging
 import signal
 from dataclasses import dataclass
+from typing import Any
 
 import anyio
+from mcp.server.auth.handlers.revoke import RevocationHandler
+from mcp.server.auth.middleware.client_auth import ClientAuthenticator
+from mcp.server.auth.routes import REVOCATION_PATH, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import RequestBodyLimitMiddleware, TransportSecuritySettings
 from starlette.applications import Starlette
+from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
@@ -28,7 +34,7 @@ from .scraper import FlightScraper
 from .throttle import SlidingWindow, network_of
 from .tools import INSTRUCTIONS, register_tools
 from .users import UserStore
-from .web import Renderer, static_mount
+from .web import MAX_BODY_BYTES, Renderer, static_mount
 
 log = logging.getLogger(__name__)
 
@@ -119,11 +125,28 @@ class RegisterRateLimit:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"] == "/register" and scope["method"] == "POST":
             network = network_of((scope.get("client") or ("unknown", 0))[0])
-            if self.window.blocked(network):
+            if not self.window.try_acquire(network):
                 await PlainTextResponse("Too many registrations", status_code=429)(scope, receive, send)
                 return
-            self.window.hit(network)
         await self.app(scope, receive, send)
+
+
+class _RevocationRequest(Request):
+    """Adds the empty client_secret that the SDK's form model demands even from public clients."""
+
+    async def form(self, **kwargs: Any) -> FormData:  # type: ignore[override]
+        form = await super().form(**kwargs)
+        return form if "client_secret" in form else FormData([*form.multi_items(), ("client_secret", "")])
+
+
+def revocation_route(provider: UserOAuthProvider) -> Route:
+    handler = RevocationHandler(provider, ClientAuthenticator(provider))
+
+    async def revoke(request: Request) -> Response:
+        return await handler.handle(_RevocationRequest(request.scope, request.receive))
+
+    methods = ["POST", "OPTIONS"]
+    return Route(REVOCATION_PATH, endpoint=cors_middleware(revoke, methods), methods=methods)
 
 
 def build_public_app(c: Components) -> ASGIApp:
@@ -133,7 +156,9 @@ def build_public_app(c: Components) -> ASGIApp:
         transport_security=transport_security(c.settings),
         host=c.settings.host,
     )
+    app.router.routes.insert(0, revocation_route(c.provider))  # takes precedence over the SDK's own route
     app.router.routes.append(static_mount())
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)
     return RegisterRateLimit(app)
 
 

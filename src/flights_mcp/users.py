@@ -245,6 +245,12 @@ class UserStore:
             ).fetchone()["count"]
         return bool(updated), int(used), quota
 
+    def refund(self, user_id: int, amount: int) -> None:
+        self.db.execute(
+            "UPDATE quota_usage SET count = MAX(0, count - ?) WHERE user_id = ? AND day = ?",
+            (amount, user_id, self.today()),
+        )
+
     # -- activity ----------------------------------------------------------------
 
     def log(

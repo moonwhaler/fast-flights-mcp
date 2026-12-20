@@ -42,7 +42,7 @@ def code_at(secret: str, now: float | None = None) -> str:
 
 def verify(secret: str, code: str, *, last_step: int | None, now: float | None = None) -> int | None:
     """Return the matched time step if `code` is valid and newer than `last_step`, else None."""
-    code = "".join(ch for ch in code if ch.isdigit())
+    code = "".join(ch for ch in code if ch.isascii() and ch.isdigit())
     if len(code) != DIGITS or not secret:
         return None
     step = current_step(now)

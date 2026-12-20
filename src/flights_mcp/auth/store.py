@@ -18,6 +18,7 @@ from ..db import Database, token_hash
 __all__ = ["Store", "token_hash"]
 
 _TOUCH_INTERVAL = 60  # seconds between last_used_at updates for a family
+CLIENT_IDLE = 15 * 60  # longer than a sign-in takes, so eviction never interrupts one
 
 
 class Store:
@@ -57,19 +58,18 @@ class Store:
         with self.db.transaction() as conn:
             count = conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0]
             if count >= max_clients:
-                # Evict least recently used clients without any live connection first.
-                victims = conn.execute(
+                # Connected and recently used clients stay, even if that exceeds max_clients.
+                conn.execute(
                     """
-                    SELECT client_id FROM clients
-                    ORDER BY EXISTS (SELECT 1 FROM token_families f WHERE f.client_id = clients.client_id),
-                             last_used_at ASC
-                    LIMIT ?
+                    DELETE FROM clients WHERE client_id IN (
+                        SELECT client_id FROM clients
+                        WHERE last_used_at < ? AND client_id NOT IN (SELECT client_id FROM token_families)
+                        ORDER BY last_used_at
+                        LIMIT ?
+                    )
                     """,
-                    (count - max_clients + 1,),
-                ).fetchall()
-                for victim in victims:
-                    for table in ("clients", "pending_authorizations", "auth_codes", "token_families"):
-                        conn.execute(f"DELETE FROM {table} WHERE client_id = ?", (victim["client_id"],))
+                    (now - CLIENT_IDLE, count - max_clients + 1),
+                )
             conn.execute(
                 "INSERT OR REPLACE INTO clients (client_id, info, created_at, last_used_at) VALUES (?, ?, ?, ?)",
                 (client_id, json.dumps(info), now, now),
@@ -150,17 +150,18 @@ class Store:
     ) -> str | None:
         """Store a new token pair. Starts a new family unless `family_id` is given.
 
-        With `consume_refresh`, the old refresh token is deleted atomically; returns None
+        With `consume_refresh`, the old refresh token is marked as used atomically; returns None
         if it was already used (replay), in which case nothing is issued.
         """
         now = int(time.time())
         scope_str = " ".join(scopes)
         with self.db.transaction() as conn:
             if consume_refresh is not None:
-                deleted = conn.execute(
-                    "DELETE FROM refresh_tokens WHERE token_hash = ?", (token_hash(consume_refresh),)
+                consumed = conn.execute(
+                    "UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL",
+                    (now, token_hash(consume_refresh)),
                 ).rowcount
-                if not deleted:
+                if not consumed:
                     return None
             if family_id is None:
                 family_id = secrets.token_urlsafe(16)
@@ -182,7 +183,7 @@ class Store:
         return family_id
 
     _TOKEN_SELECT = """
-        SELECT t.scopes, t.resource, t.expires_at, f.family_id, f.user_id, f.client_id, f.last_used_at
+        SELECT t.*, f.user_id, f.client_id, f.last_used_at
         FROM {table} t JOIN token_families f ON f.family_id = t.family_id
         WHERE t.token_hash = ?
     """

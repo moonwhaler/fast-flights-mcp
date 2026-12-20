@@ -3,8 +3,10 @@ caching, concurrency limiting and result normalization."""
 
 from __future__ import annotations
 
+import json
 import logging
 import random
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -23,6 +25,7 @@ log = logging.getLogger(__name__)
 GOOGLE_FLIGHTS_URL = "https://www.google.com/travel/flights"
 MAX_ATTEMPTS = 3
 RETRY_BASE_DELAY = 0.5
+_RESULT_DATA = re.compile(r"key: 'ds:1'[^<]*?data:([^<]*), sideChannel:")  # "<" is escaped in the data
 
 
 class ScrapeError(Exception):
@@ -88,6 +91,15 @@ def normalize(flight: Flights, currency: str) -> dict[str, Any]:
     }
 
 
+def _is_empty_result(html: str) -> bool:
+    """Whether Google answered without any itineraries, a shape that fast-flights can't parse."""
+    match = _RESULT_DATA.search(html)
+    if match is None:
+        return False
+    payload = json.loads(match[1])
+    return payload == [] or (len(payload) > 3 and payload[2] is None and payload[3] is None)
+
+
 def sort_options(options: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
     """`best` keeps Google's ranking; `price` sorts ascending, unpriced last.
     `duration` sorts by total travel time."""
@@ -143,6 +155,9 @@ class FlightScraper:
             while len(self._cache) > self._cache_size:
                 self._cache.popitem(last=False)
 
+    def is_cached(self, query: Query) -> bool:
+        return self._cache_get(self._cache_key(query)) is not None
+
     # -- fetching ----------------------------------------------------------
 
     def _new_client(self) -> Client:
@@ -194,9 +209,9 @@ class FlightScraper:
     def _fetch_sync(self, query: Query) -> list[Flights]:
         html = self._fetch_html(query)
         try:
-            return list(parse(html))
-        except FlightsNotFound:
-            return []
+            return [] if _is_empty_result(html) else list(parse(html))
+        except FlightsNotFound as exc:
+            raise ScrapeError("Google Flights answered with an error instead of results. Try again shortly.") from exc
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
             log.exception("Failed to parse Google Flights response")
             raise ScrapeError(

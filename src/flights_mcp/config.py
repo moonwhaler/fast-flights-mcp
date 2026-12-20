@@ -33,6 +33,18 @@ def _list(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
+def _origin(name: str, example: str) -> str | None:
+    """Read an origin in the form browsers send it: lowercase host, no default port, no trailing slash."""
+    raw = os.environ.get(name, "").strip().rstrip("/")
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path:
+        raise RuntimeError(f"{name} must be an origin like {example} (no path)")
+    default_port = ":443" if parsed.scheme == "https" else ":80"
+    return f"{parsed.scheme}://{parsed.netloc.lower().removesuffix(default_port)}"
+
+
 @dataclass(frozen=True)
 class Settings:
     public_url: str
@@ -85,19 +97,12 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        public_url = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+        public_url = _origin("PUBLIC_URL", "https://flights.example.com")
         if not public_url:
             raise RuntimeError("PUBLIC_URL is required (e.g. https://flights.example.com)")
-        parsed = urlparse(public_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path not in {"", "/"}:
-            raise RuntimeError("PUBLIC_URL must be an origin like https://flights.example.com (no path)")
-        admin_url = os.environ.get("ADMIN_URL", "").strip().rstrip("/") or None
-        if admin_url:
-            parsed_admin = urlparse(admin_url)
-            if parsed_admin.scheme not in {"http", "https"} or not parsed_admin.netloc or parsed_admin.path not in {"", "/"}:
-                raise RuntimeError("ADMIN_URL must be an origin like https://flights-admin.example.com (no path)")
-            if parsed_admin.netloc == parsed.netloc:
-                raise RuntimeError("ADMIN_URL must use a different host name than PUBLIC_URL")
+        admin_url = _origin("ADMIN_URL", "https://flights-admin.example.com")
+        if admin_url and urlparse(admin_url).netloc == urlparse(public_url).netloc:
+            raise RuntimeError("ADMIN_URL must use a different host name than PUBLIC_URL")
         return cls(
             public_url=public_url,
             data_dir=Path(os.environ.get("DATA_DIR", "/data")),

@@ -1,8 +1,10 @@
 """Admin console: setup, login with TOTP, CSRF/origin/host checks, user management."""
 
+import asyncio
 import re
 import time
 
+import httpx
 import pytest
 
 from flights_mcp.security import totp
@@ -194,3 +196,66 @@ def test_admin_url_must_differ(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         Settings.from_env()
     assert ADMIN.startswith("https://")
+
+
+async def test_parallel_admin_logins_are_throttled(env):
+    await setup_admin(env)
+    form = {"username": "captain", "password": "wrong-password-x", "code": "000000"}
+    responses = await asyncio.gather(*(env.admin.post("/login", data=form) for _ in range(20)))
+    assert sorted(r.status_code for r in responses) == [401] * 5 + [429] * 15
+
+
+async def test_failures_elsewhere_do_not_lock_out_the_admin(env, monkeypatch):
+    monkeypatch.setattr("flights_mcp.throttle.account_delay", lambda failures: 0)
+    secret = await setup_admin(env)
+    form = {"username": "captain", "password": "wrong-password-x", "code": "000000"}
+    for host in ("192.0.2.1", "192.0.2.2", "192.0.2.3"):
+        transport = httpx.ASGITransport(app=env.admin_app, client=(host, 1))
+        async with httpx.AsyncClient(transport=transport, base_url=ADMIN, headers={"Origin": ADMIN}) as attacker:
+            for _ in range(5):
+                assert (await attacker.post("/login", data=form)).status_code == 401
+    await login(env, secret)
+
+
+async def test_sign_outs_are_audited_and_odd_csrf_is_rejected(env):
+    secret = await setup_admin(env)
+    await login(env, secret)
+    assert (await env.admin.post("/logout", data={"csrf": "ü"})).status_code == 403
+    csrf = csrf_of((await env.admin.get("/users")).text)
+    await env.admin.post("/logout", data={"csrf": csrf})
+    await login(env, secret)
+    csrf = csrf_of((await env.admin.get("/account")).text)
+    await env.admin.post("/account/signout-all", data={"csrf": csrf})
+    assert (await env.admin.get("/users")).status_code == 303
+    rows, _ = env.c.users.activity(kind="admin_action")
+    assert [r["summary"] for r in rows[:2]] == ["signed out all own sessions", "signed out"]
+
+
+async def test_change_admin_password(env):
+    secret = await setup_admin(env)
+    await login(env, secret)
+    csrf = csrf_of((await env.admin.get("/account")).text)
+    new = "another long admin passphrase"
+    form = {"csrf": csrf, "current": "wrong", "password": new, "confirm": new, "code": totp.code_at(secret)}
+    wrong = await env.admin.post("/account/password", data=form)
+    assert wrong.status_code == 400 and "current password is not correct" in wrong.text
+    fresh_step(env)
+    changed = await env.admin.post("/account/password", data={**form, "current": ADMIN_PW})
+    assert changed.status_code == 303 and changed.headers["location"] == "/login"
+    assert (await env.admin.get("/users")).status_code == 303
+
+
+async def test_unknown_user_and_oversized_body(env):
+    secret = await setup_admin(env)
+    await login(env, secret)
+    assert (await env.admin.get("/users/999")).status_code == 404
+    assert (await env.admin.post("/login", data={"username": "a" * 300_000})).status_code == 413
+
+
+@pytest.mark.parametrize("value", ["https://Admin.Example.com/", "https://admin.example.com:443"])
+def test_admin_url_is_normalized(monkeypatch, value):
+    from flights_mcp.config import Settings
+
+    monkeypatch.setenv("PUBLIC_URL", "https://flights.example.com")
+    monkeypatch.setenv("ADMIN_URL", value)
+    assert Settings.from_env().admin_url == "https://admin.example.com"

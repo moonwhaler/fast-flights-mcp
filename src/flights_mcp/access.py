@@ -113,6 +113,12 @@ class AccessControl:
                 "The limit resets at midnight."
             )
 
+    def refund(self, amount: int) -> None:
+        """Give back searches that Google did not answer."""
+        user = self.current_user()
+        if user is not None:
+            self.users.refund(user.id, amount)
+
     # -- ServerMiddleware ------------------------------------------------------
 
     async def __call__(self, ctx: Any, call_next: Any) -> Any:

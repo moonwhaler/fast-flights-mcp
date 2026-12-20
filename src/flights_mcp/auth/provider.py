@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 SCOPE = "flights"
 PENDING_TTL = 600
 CODE_TTL = 300
+REPLAY_GRACE = 10  # seconds in which a reused refresh token counts as a client retry, not as theft
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 
@@ -105,6 +106,7 @@ class UserOAuthProvider:
         if any(scope != SCOPE for scope in scopes):
             raise AuthorizeError(error="invalid_scope", error_description=f"Only the '{SCOPE}' scope is supported")
         self.store.purge_expired()
+        self.store.touch_client(client.client_id)
         request_id = secrets.token_urlsafe(32)
         self.store.put_pending(
             request_id,
@@ -224,6 +226,11 @@ class UserOAuthProvider:
         row = self.store.get_refresh_token(refresh_token)
         if not row or row["client_id"] != client.client_id or not self._active_user(row["user_id"]):
             return None
+        if row["used_at"] is not None:
+            if time.time() - row["used_at"] > REPLAY_GRACE:
+                log.warning("Refresh token replayed; signing out connection of user %s", row["user_id"])
+                self.store.revoke_family(row["family_id"])
+            return None
         return RefreshToken(
             token=refresh_token,
             client_id=row["client_id"],
@@ -273,9 +280,6 @@ class UserOAuthProvider:
         )
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        if isinstance(token, RefreshToken):
-            family = self.store.family_of_token(token.token)
-            if family:
-                self.store.revoke_family(family)
-        else:
-            self.store.delete_access_token(token.token)
+        family = self.store.family_of_token(token.token)
+        if family:
+            self.store.revoke_family(family)

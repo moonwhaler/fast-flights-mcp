@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import hmac
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time as dtime
+from functools import wraps
 from typing import Any
 from urllib.parse import urlencode, urlparse
 
+from mcp.server.transport_security import RequestBodyLimitMiddleware
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -33,14 +37,16 @@ from ..security.passwords import (
     password_problems,
     verify_password_async,
 )
-from ..throttle import SlidingWindow, network_of
+from ..throttle import LoginThrottle
 from ..users import ALL_TOOLS, User, UserError, UserStore
-from ..web import Renderer, security_headers, static_mount
+from ..web import MAX_BODY_BYTES, Renderer, security_headers, static_mount
 from .store import SESSION_ABSOLUTE, AdminStore, Session
 
 log = logging.getLogger(__name__)
 
 ISSUER = "Flights for Claude"
+
+Endpoint = Callable[[Request], Awaitable[Response]]
 
 
 class HostAndOriginGuard:
@@ -82,8 +88,7 @@ def build_admin_app(
     assert settings.admin_url and settings.admin_host
     secure = settings.admin_url.startswith("https://")
     cookie_name = "__Host-admin" if secure else "admin_session"
-    ip_failures = SlidingWindow(limit=5, window=15 * 60)
-    account_failures = SlidingWindow(limit=10, window=60 * 60)
+    throttle = LoginThrottle()
 
     def ip_of(request: Request) -> str:
         return request.client.host if request.client else "unknown"
@@ -97,20 +102,52 @@ def build_admin_app(
     def to_login() -> Response:
         return RedirectResponse("/login", status_code=303)
 
-    async def authed_form(request: Request) -> tuple[Session, Any] | Response:
-        session = session_of(request)
-        if session is None:
-            return to_login()
-        form = await request.form()
-        if not hmac.compare_digest(str(form.get("csrf", "")), session.csrf_token):
-            return PlainTextResponse("Invalid or missing CSRF token. Reload the page and try again.", status_code=403)
-        return session, form
+    def signed_out() -> Response:
+        response = to_login()
+        response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="strict")
+        return response
+
+    # Endpoint decorators: `view` passes the session, `action` also the form, `with_user` the user from the path.
+
+    def view(handler: Callable[..., Awaitable[Response]]) -> Endpoint:
+        @wraps(handler)
+        async def endpoint(request: Request) -> Response:
+            session = session_of(request)
+            return await handler(request, session) if session else to_login()
+
+        return endpoint
+
+    def action(handler: Callable[..., Awaitable[Response]]) -> Endpoint:
+        @wraps(handler)
+        async def endpoint(request: Request) -> Response:
+            session = session_of(request)
+            if session is None:
+                return to_login()
+            form = await request.form()
+            if not hmac.compare_digest(str(form.get("csrf", "")).encode(), session.csrf_token.encode()):
+                return PlainTextResponse("Invalid or missing CSRF token. Reload the page and try again.", status_code=403)
+            return await handler(request, session, form)
+
+        return endpoint
+
+    def with_user(handler: Callable[..., Awaitable[Response]]) -> Callable[..., Awaitable[Response]]:
+        @wraps(handler)
+        async def endpoint(request: Request, session: Session, *form: Any) -> Response:
+            user = users.get(request.path_params["user_id"])
+            if user is None:
+                return PlainTextResponse("User not found", status_code=404)
+            return await handler(request, session, user, *form)
+
+        return endpoint
 
     def page(session: Session, template: str, nav: str, status: int = 200, **context: Any) -> Response:
         return render(template, {"admin": session.admin, "csrf": session.csrf_token, "nav": nav, **context}, status)
 
-    def audit(session: Session, summary: str, user: User | None = None, ip: str | None = None) -> None:
-        users.log(actor=f"admin:{session.admin.username}", kind="admin_action", status="ok", user=user, summary=summary, ip=ip)
+    def audit(request: Request, session: Session, summary: str, user: User | None = None) -> None:
+        users.log(
+            actor=f"admin:{session.admin.username}", kind="admin_action", status="ok", user=user,
+            summary=summary, ip=ip_of(request),
+        )
 
     def check_code(session: Session, code: str) -> bool:
         admin = session.admin
@@ -168,20 +205,18 @@ def build_admin_app(
         def fail(message: str = "Those details don't match. Check username, password and code.", status: int = 401) -> Response:
             return render("admin/login.html", {"error": message, "username": username, "gate": settings.admin_host}, status)
 
-        if ip_failures.blocked(network_of(ip)) or account_failures.blocked(username or "-"):
+        if not throttle.admit(ip):
             return fail("Too many failed attempts. Wait 15 minutes and try again.", 429)
         admin = admins.by_username(username) if username else None
         usable = admin if admin and admin.status == "active" else None
         ok = await verify_password_async(password, usable.password_hash if usable else None)
         step = totp.verify(usable.totp_secret or "", code, last_step=usable.totp_last_step) if (ok and usable) else None
         if not (ok and usable and step is not None and admins.consume_totp_step(usable.id, step)):
-            ip_failures.hit(network_of(ip))
-            account_failures.hit(username or "-")
+            await throttle.failed(username)
             users.log(actor=f"admin:{username or '?'}", kind="login_fail", status="error", summary="admin console", ip=ip)
             log.warning("Failed admin login for %r from %s", username, ip)
             return fail()
-        ip_failures.reset(network_of(ip))
-        account_failures.reset(username)
+        throttle.succeeded(ip, username)
         sid = admins.create_session(usable.id, ip, request.headers.get("user-agent", ""))
         admins.mark_login(usable.id)
         users.log(actor=f"admin:{usable.username}", kind="login_ok", status="ok", summary="admin console", ip=ip)
@@ -191,14 +226,11 @@ def build_admin_app(
         )
         return response
 
-    async def logout(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
+    @action
+    async def logout(request: Request, session: Session, form: Any) -> Response:
         admins.delete_session(request.cookies.get(cookie_name, ""))
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="strict")
-        return response
+        audit(request, session, "signed out")
+        return signed_out()
 
     def setup_context(token: str, admin, secret: str, error: list[str] | None = None) -> dict[str, Any]:
         uri = totp.provisioning_uri(secret, admin.username, f"{ISSUER} ({settings.admin_host})")
@@ -244,152 +276,103 @@ def build_admin_app(
     async def home(request: Request) -> Response:
         return RedirectResponse("/users" if session_of(request) else "/login", status_code=303)
 
-    async def users_list(request: Request) -> Response:
-        session = session_of(request)
-        if session is None:
-            return to_login()
-        all_users = users.list()
-        usage = users.usage_map()
-        return page(session, "admin/users.html", "users", users=all_users, usage=usage,
+    @view
+    async def users_list(request: Request, session: Session) -> Response:
+        return page(session, "admin/users.html", "users", users=users.list(), usage=users.usage_map(),
                     notice=request.query_params.get("notice", ""))
 
-    async def user_new_get(request: Request) -> Response:
-        session = session_of(request)
-        if session is None:
-            return to_login()
+    @view
+    async def user_new_get(request: Request, session: Session) -> Response:
         return page(session, "admin/user_new.html", "users", errors=[], values={
             "username": "", "display_name": "", "tools": set(ALL_TOOLS), "daily_quota": users.default_quota, "expires": ""})
 
-    async def user_new_post(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
+    @action
+    async def user_new_post(request: Request, session: Session, form: Any) -> Response:
         values = {"username": str(form.get("username", ""))[:64], "display_name": str(form.get("display_name", ""))[:60],
                   "tools": set(form.getlist("tools")), "daily_quota": form.get("daily_quota", ""), "expires": str(form.get("expires", ""))}
         try:
-            parsed = parse_user_form(form)
-            user = users.create(values["username"], display_name=parsed["display_name"], tools=parsed["tools"],
-                                daily_quota=parsed["daily_quota"], expires_at=parsed["expires_at"])
+            user = users.create(values["username"], **parse_user_form(form))
         except UserError as exc:
             return page(session, "admin/user_new.html", "users", 400, errors=[str(exc)], values=values)
         token = users.create_invite(user.id, "invite")
-        audit(session, "created user, invite link issued", user, ip_of(request))
+        audit(request, session, "created user, invite link issued", user)
         return link_page(session, user, token, "invite")
 
-    def user_or_404(request: Request) -> User | None:
-        try:
-            return users.get(int(request.path_params["user_id"]))
-        except (ValueError, KeyError):
-            return None
-
-    async def user_detail(request: Request, *, session: Session | None = None, errors: list[str] | None = None,
-                          notice: str = "", status: int = 200) -> Response:
-        session = session or session_of(request)
-        if session is None:
-            return to_login()
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
+    def user_page(session: Session, user: User, *, error: str | None = None, notice: str = "") -> Response:
         activity, _ = users.activity(user_id=user.id, limit=12)
         return page(
-            session, "admin/user_detail.html", "users", status,
+            session, "admin/user_detail.html", "users", 400 if error else 200,
             user=user, devices=oauth_store.list_families(user.id), activity=activity,
             used=users.usage_today(user.id), invite=users.pending_invite(user.id),
-            expires_value=ts_to_date(user.expires_at), errors=errors or [],
-            notice=notice or request.query_params.get("notice", ""),
+            expires_value=ts_to_date(user.expires_at), errors=[error] if error else [], notice=notice,
         )
 
     def back_to(user: User, notice: str) -> Response:
         return RedirectResponse(f"/users/{user.id}?{urlencode({'notice': notice})}", status_code=303)
 
-    async def user_update(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
+    @view
+    @with_user
+    async def user_detail(request: Request, session: Session, user: User) -> Response:
+        return user_page(session, user, notice=request.query_params.get("notice", ""))
+
+    @action
+    @with_user
+    async def user_update(request: Request, session: Session, user: User, form: Any) -> Response:
         try:
             users.update(user.id, **parse_user_form(form))
         except UserError as exc:
-            return await user_detail(request, session=session, errors=[str(exc)], status=400)
-        audit(session, "updated access", user, ip_of(request))
+            return user_page(session, user, error=str(exc))
+        audit(request, session, "updated access", user)
         return back_to(user, "Changes saved.")
 
-    async def user_status(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
-        action = str(form.get("action", ""))
-        if action == "disable":
+    @action
+    @with_user
+    async def user_status(request: Request, session: Session, user: User, form: Any) -> Response:
+        choice = str(form.get("action", ""))
+        if choice == "disable":
             users.set_status(user.id, "disabled")
             oauth_store.revoke_user_families(user.id)
-            audit(session, "disabled user and signed out all devices", user, ip_of(request))
+            audit(request, session, "disabled user and signed out all devices", user)
             return back_to(user, "Access disabled. All devices were signed out.")
-        if action == "enable":
+        if choice == "enable":
             users.set_status(user.id, "active" if user.password_hash else "invited")
-            audit(session, "enabled user", user, ip_of(request))
+            audit(request, session, "enabled user", user)
             return back_to(user, "Access enabled.")
         return back_to(user, "Nothing changed.")
 
-    async def user_link(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
+    @action
+    @with_user
+    async def user_link(request: Request, session: Session, user: User, form: Any) -> Response:
         purpose = "invite" if user.password_hash is None else "reset"
         if purpose == "reset" and not check_code(session, str(form.get("code", ""))):
-            return await user_detail(request, session=session, status=400,
-                                     errors=["Enter a current authenticator code to create a password-reset link."])
+            return user_page(session, user, error="Enter a current authenticator code to create a password-reset link.")
         token = users.create_invite(user.id, purpose)
-        audit(session, f"issued {'password-reset' if purpose == 'reset' else 'invite'} link", user, ip_of(request))
+        audit(request, session, f"issued {'password-reset' if purpose == 'reset' else 'invite'} link", user)
         return link_page(session, user, token, purpose)
 
-    async def device_revoke(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, _ = result
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
+    @action
+    @with_user
+    async def device_revoke(request: Request, session: Session, user: User, form: Any) -> Response:
         family = request.path_params["family_id"]
         if family in {d["family_id"] for d in oauth_store.list_families(user.id)}:
             oauth_store.revoke_family(family)
-            audit(session, "signed out a device", user, ip_of(request))
+            audit(request, session, "signed out a device", user)
         return back_to(user, "Device signed out.")
 
-    async def user_delete(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
-        user = user_or_404(request)
-        if user is None:
-            return PlainTextResponse("User not found", status_code=404)
+    @action
+    @with_user
+    async def user_delete(request: Request, session: Session, user: User, form: Any) -> Response:
         if not check_code(session, str(form.get("code", ""))):
-            return await user_detail(request, session=session, status=400,
-                                     errors=["Enter a current authenticator code to delete this user."])
+            return user_page(session, user, error="Enter a current authenticator code to delete this user.")
         oauth_store.revoke_user_families(user.id)
         users.delete(user.id)
-        audit(session, f"deleted user {user.username}", None, ip_of(request))
+        audit(request, session, f"deleted user {user.username}")
         return RedirectResponse(f"/users?{urlencode({'notice': f'{user.username} was deleted.'})}", status_code=303)
 
     # -- activity & account ------------------------------------------------------------
 
-    async def activity_page(request: Request) -> Response:
-        session = session_of(request)
-        if session is None:
-            return to_login()
+    @view
+    async def activity_page(request: Request, session: Session) -> Response:
         q = request.query_params
         try:
             user_id = int(q["user"]) if q.get("user") else None
@@ -408,19 +391,16 @@ def build_admin_app(
             prev_q=urlencode({**base, "page": page_no - 1}), next_q=urlencode({**base, "page": page_no + 1}),
         )
 
-    async def account_get(request: Request, *, session: Session | None = None, errors: list[str] | None = None,
-                          notice: str = "", status: int = 200) -> Response:
-        session = session or session_of(request)
-        if session is None:
-            return to_login()
-        return page(session, "admin/account.html", "account", status, errors=errors or [], notice=notice,
+    def account_page(session: Session, errors: list[str]) -> Response:
+        return page(session, "admin/account.html", "account", 400 if errors else 200, errors=errors,
                     min_length=ADMIN_MIN_LENGTH, session_started=session.created_at)
 
-    async def account_password(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, form = result
+    @view
+    async def account_get(request: Request, session: Session) -> Response:
+        return account_page(session, [])
+
+    @action
+    async def account_password(request: Request, session: Session, form: Any) -> Response:
         admin = session.admin
         errors: list[str] = []
         if not await verify_password_async(str(form.get("current", ""))[:512], admin.password_hash):
@@ -432,23 +412,17 @@ def build_admin_app(
         if not errors and not check_code(session, str(form.get("code", ""))):
             errors.append("The authenticator code is not valid.")
         if errors:
-            return await account_get(request, session=session, errors=errors, status=400)
+            return account_page(session, errors)
         admins.set_password(admin.id, await hash_password_async(new))
         admins.delete_sessions(admin.id)
-        users.log(actor=f"admin:{admin.username}", kind="admin_action", status="ok", summary="changed admin password", ip=ip_of(request))
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="strict")
-        return response
+        audit(request, session, "changed admin password")
+        return signed_out()
 
-    async def account_signout_all(request: Request) -> Response:
-        result = await authed_form(request)
-        if isinstance(result, Response):
-            return result
-        session, _ = result
+    @action
+    async def account_signout_all(request: Request, session: Session, form: Any) -> Response:
         admins.delete_sessions(session.admin.id)
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="strict")
-        return response
+        audit(request, session, "signed out all own sessions")
+        return signed_out()
 
     async def not_found(request: Request, exc: Exception) -> Response:
         return PlainTextResponse("Not found", status_code=404, headers=security_headers(hsts=secure))
@@ -475,7 +449,9 @@ def build_admin_app(
         Route("/account/signout-all", account_signout_all, methods=["POST"]),
         static_mount(),
     ]
-    app = Starlette(routes=routes, exception_handlers={404: not_found})
+    app = Starlette(
+        routes=routes,
+        exception_handlers={404: not_found},
+        middleware=[Middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)],
+    )
     return HostAndOriginGuard(app, host=settings.admin_host, origin=settings.admin_url)
-
-

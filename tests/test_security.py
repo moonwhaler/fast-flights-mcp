@@ -90,3 +90,33 @@ def test_throttle_key_covers_an_ipv6_network():
     assert network_of("2001:db8:1:2::1") == network_of("2001:db8:1:2:ffff::9") != network_of("2001:db8:1:3::1")
     assert network_of("::ffff:203.0.113.7") == network_of("203.0.113.7") == "203.0.113.7"
     assert network_of("unknown") == "unknown"
+
+
+def test_database_file_is_private(tmp_path):
+    path = tmp_path / "x.sqlite3"
+    path.touch(mode=0o644)
+    db = Database(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    db.close()
+
+
+def test_migration_from_v2_keeps_connections(tmp_path):
+    from flights_mcp.db import MIGRATIONS
+
+    path = tmp_path / "v2.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(MIGRATIONS[0] + MIGRATIONS[1])
+    conn.execute("INSERT INTO users (id, username, status, daily_quota, created_at) VALUES (1, 'alice', 'active', 5, 1)")
+    conn.execute("INSERT INTO token_families VALUES ('f', 1, 'c', 1, 1)")
+    conn.execute("INSERT INTO refresh_tokens VALUES ('h', 'f', 'flights', NULL, 9999999999)")
+    conn.execute("PRAGMA user_version = 2")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    assert db.version == SCHEMA_VERSION
+    assert db.one("SELECT used_at FROM refresh_tokens WHERE token_hash = 'h'")["used_at"] is None
+    db.close()
+
+
+def test_totp_ignores_non_ascii_digits():
+    assert totp.verify(totp.new_secret(), "١٢٣٤٥٦", last_step=None) is None

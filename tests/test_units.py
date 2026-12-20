@@ -11,6 +11,7 @@ from flights_mcp.db import Database
 from flights_mcp.throttle import SlidingWindow, account_delay
 from flights_mcp.scraper import normalize, sort_options
 from flights_mcp.tools import _airlines, _airport, _date, _passengers
+from flights_mcp.users import UserStore
 
 
 def seg(src, dst, dep, arr, minutes):
@@ -106,12 +107,24 @@ def test_throttle_window():
     assert account_delay(1) == 0 and 0 < account_delay(4) <= 8 and account_delay(50) == 8
 
 
-def test_store_client_cap_evicts_oldest(tmp_path):
+def test_store_client_cap_evicts_only_idle_clients(tmp_path):
     db = Database(tmp_path / "db.sqlite3")
     store = Store(db)
-    for i in range(3):
-        store.add_client(f"c{i}", {"client_id": f"c{i}"}, max_clients=2)
-        time.sleep(0.01)
-    assert store.count_clients() == 2
-    assert store.get_client("c2") is not None
+    user = UserStore(db).create("alice")
+    for name in ("connected", "older", "old", "recent"):
+        store.add_client(name, {"client_id": name}, max_clients=10)
+    store.issue_tokens(
+        user_id=user.id, client_id="connected", scopes=["flights"], resource=None,
+        access_token="a", access_expires_at=2**40, refresh_token="r", refresh_expires_at=2**40,
+    )
+    for age, name in ((9000, "connected"), (8000, "older"), (7000, "old")):
+        db.execute("UPDATE clients SET last_used_at = last_used_at - ? WHERE client_id = ?", (age, name))
+
+    def remaining():
+        return {r["client_id"] for r in db.all("SELECT client_id FROM clients")}
+
+    store.add_client("new1", {"client_id": "new1"}, max_clients=4)
+    assert remaining() == {"connected", "old", "recent", "new1"}
+    store.add_client("new2", {"client_id": "new2"}, max_clients=2)
+    assert remaining() == {"connected", "recent", "new1", "new2"}
     db.close()

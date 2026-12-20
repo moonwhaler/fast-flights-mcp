@@ -1,5 +1,6 @@
 """End-to-end OAuth 2.1 flow with per-user accounts (no network)."""
 
+import asyncio
 import time
 from urllib.parse import parse_qs, urlparse
 
@@ -171,3 +172,55 @@ async def test_foreign_host_and_healthz(env):
     assert resp.status_code in (401, 421)
     health = await env.public.get("/healthz")
     assert health.status_code == 200 and health.json()["status"] == "ok"
+
+
+async def test_parallel_logins_cannot_bypass_the_throttle(env):
+    env.add_user("alice")
+    client_id = (await register(env.public)).json()["client_id"]
+    req, _ = await login_request(env.public, client_id)
+    passwords = [f"wrong-{i}" for i in range(19)] + [PASSWORD]
+    responses = await asyncio.gather(
+        *(env.public.post("/login", data={"req": req, "username": "alice", "password": p}) for p in passwords)
+    )
+    assert sorted(r.status_code for r in responses) == [401] * 5 + [429] * 15
+
+
+async def test_successful_logins_do_not_count_as_failures(env):
+    env.add_user("alice")
+    for _ in range(7):
+        await connect(env.public)
+
+
+async def test_late_replay_signs_out_the_connection(env):
+    alice = env.add_user("alice")
+    tokens = await connect(env.public)
+    refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": tokens["client_id"]}
+    newer = (await env.public.post("/token", data=refresh)).json()
+    assert (await env.public.post("/token", data=refresh)).status_code == 400
+    assert len(env.c.store.list_families(alice.id)) == 1  # an immediate retry is harmless
+    env.c.db.execute("UPDATE refresh_tokens SET used_at = used_at - 60 WHERE used_at IS NOT NULL")
+    assert (await env.public.post("/token", data=refresh)).status_code == 400
+    assert env.c.store.list_families(alice.id) == []
+    assert (await env.public.post("/mcp", json=INIT, headers=bearer(newer["access_token"]))).status_code == 401
+
+
+@pytest.mark.parametrize("kind", ["access_token", "refresh_token"])
+async def test_public_client_can_revoke_its_connection(env, kind):
+    alice = env.add_user("alice")
+    tokens = await connect(env.public)
+    resp = await env.public.post("/revoke", data={"token": tokens[kind], "client_id": tokens["client_id"]})
+    assert resp.status_code == 200, resp.text
+    assert env.c.store.list_families(alice.id) == []
+
+
+async def test_client_cannot_revoke_tokens_of_another_client(env):
+    alice = env.add_user("alice")
+    tokens = await connect(env.public)
+    other = (await register(env.public)).json()["client_id"]
+    await env.public.post("/revoke", data={"token": tokens["access_token"], "client_id": other})
+    assert len(env.c.store.list_families(alice.id)) == 1
+
+
+async def test_oversized_body_is_rejected(env):
+    resp = await env.public.post("/login", data={"req": "a" * 300_000})
+    assert resp.status_code == 413

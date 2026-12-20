@@ -7,7 +7,7 @@ This is a remote [MCP](https://modelcontextprotocol.io) server. You host it on y
 The Docker image is **public** on the GitHub container registry. No login or token is needed to pull it:
 
 ```sh
-docker pull ghcr.io/moonwhaler/fast-flights-mcp:latest     # or pin a release, e.g. :0.2.1
+docker pull ghcr.io/moonwhaler/fast-flights-mcp:latest     # or pin a release, e.g. :0.2.2
 ```
 
 Access works like this:
@@ -69,7 +69,7 @@ Results come in **EUR, in German**, by default. Anyone can override that in a re
 
 What the admin console can do:
 - **Per-user tool access:** for example, allow only `search_flights` and `find_airport`. Claude only sees the tools a person may use.
-- **Daily quota:** counted in Google searches. A date scan costs one per day and multi-city one per leg; airport lookups are free.
+- **Daily quota:** counted in Google searches. A date scan costs one per day and multi-city one per leg. Airport lookups, repeated searches served from the cache and searches that fail at Google are free.
 - **Access end date:** optional, e.g. just for a trip.
 - **Connected devices:** see each Claude connection per person and sign out any of them.
 - **Disable access:** takes effect immediately and signs out all of the person's devices.
@@ -140,7 +140,7 @@ If the probe fails, see [Troubleshooting](#search-results).
 sudo mkdir -p /opt/flights-mcp && cd /opt/flights-mcp
 ```
 
-Create **`compose.yaml`** (same as `compose.example.yaml`). Use `:latest` to follow releases, or pin a version such as `:0.2.1` and change it when you update:
+Create **`compose.yaml`** (same as `compose.example.yaml`). Use `:latest` to follow releases, or pin a version such as `:0.2.2` and change it when you update:
 
 ```yaml
 services:
@@ -212,7 +212,7 @@ Caddy handles TLS, streaming responses and `X-Forwarded-For` automatically. Don'
 ### 6. Verify
 
 ```sh
-curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.1"}
+curl https://flights.example.com/healthz                                   # {"status":"ok","version":"0.2.2"}
 curl -si -X POST https://flights.example.com/mcp | grep -i www-authenticate  # 401 + resource_metadata=…
 curl -si https://flights-admin.example.com/login | head -1                  # HTTP/2 200
 ```
@@ -381,7 +381,7 @@ Check the logs first: `docker compose logs --tail 100 flights-mcp`.
 | `ALLOW_LOCALHOST_REDIRECTS` | `0` | `1` allows localhost redirects and origins. For local testing only. |
 | `FORWARDED_ALLOW_IPS` | `*` | Which proxies may set `X-Forwarded-For`. Safe only when nothing but Caddy can reach the ports. |
 | `EXTRA_ALLOWED_HOSTS` | – | Additional host names accepted on `/mcp`. |
-| `MAX_CLIENTS` | `50` | Stored OAuth client registrations; the oldest unused ones are evicted. |
+| `MAX_CLIENTS` | `50` | Stored OAuth client registrations. Above this number, clients that have no live connection and were idle for 15 minutes are removed, oldest first. |
 | `DATA_DIR` | `/data` | SQLite location. Keep the image default. |
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | Listen address of the public site inside the container. |
 | `LOG_LEVEL` | `INFO` | |
@@ -408,15 +408,16 @@ python -m flights_mcp probe [--origin MUC --destination BCN]
 - **Sign-in throttling:**
   - 5 failures per IPv4 address or IPv6 /64 network in 15 minutes.
   - Repeated failures on one account are slowed down progressively. There is no hard lock, so nobody can lock a friend out.
+  - The same limits apply to the admin console.
   - Unknown usernames take the same time as wrong passwords.
 
 ### Tokens and access checks
 
-- **Tokens:** random and stored hashed. They are bound to `PUBLIC_URL/mcp` (RFC 8707). Refresh tokens rotate on every use, and a replayed refresh token is rejected.
+- **Tokens:** random and stored hashed. They are bound to `PUBLIC_URL/mcp` (RFC 8707). Refresh tokens rotate on every use, and a replayed refresh token is rejected. A replay more than 10 seconds after the first use signs out the whole connection.
 - **Devices:** each Claude connection is a "device". Signing it out invalidates all of its tokens at once.
 - **Checks on every request:** each request re-checks the user's status and expiry, so disabling someone is instant.
   - Tool permissions are enforced on the server: forbidden tools are hidden from the tool list and rejected when called.
-  - Quota is charged atomically before Google is contacted.
+  - Quota is charged atomically before Google is contacted, and refunded for searches that fail.
 - **Client registration:** OAuth clients may register only with Claude's callback URLs. Registrations are rate-limited per IPv4 address or IPv6 /64 network.
 
 ### Admin console
@@ -435,9 +436,9 @@ python -m flights_mcp probe [--origin MUC --destination BCN]
 
 ### Things to know
 
-- **Proxy trust:** the IP throttles trust `X-Forwarded-For` from Caddy. If you put a CDN or another proxy in front of Caddy, configure Caddy's `trusted_proxies`. Otherwise clients can spoof their IP.
+- **Proxy trust:** the IP throttles trust `X-Forwarded-For` from Caddy. If you put a CDN or another proxy in front of Caddy, configure Caddy's `trusted_proxies`. Otherwise all visitors share the proxy's IP and throttle each other.
 - **Links in logs:** invite, setup and sign-in links appear in Caddy's and the container's access logs. They are single use and short-lived, but treat the logs accordingly.
-- **Authenticator secrets:** stored in the database, just like the password hashes. Protect the volume and its backups.
+- **Authenticator secrets:** stored in the database, just like the password hashes. The database file is readable only by the container user. Protect the volume and its backups.
 
 ---
 
