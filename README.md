@@ -479,9 +479,9 @@ Releases are built with podman for amd64 and pushed to the public GHCR package `
 
 ```sh
 podman login ghcr.io -u moonwhaler            # once; token needs write:packages
-# 1. bump version in pyproject.toml and commit; the script refuses published versions and local changes
+# bump version in pyproject.toml; the script refuses published versions and local changes
+uv lock && git commit -am "release x.y.z" && git push
 scripts/release.sh                            # tests → build → push :<version> and :latest
-git commit -am "release x.y.z" && git push    # the script does not touch git
 ```
 
 - **Updating fast-flights:** change the commit hash in `pyproject.toml`, then run `uv lock && uv sync && uv run pytest -m live`.
